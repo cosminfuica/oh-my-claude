@@ -13,9 +13,16 @@ const KEYWORD = wordPattern('(?:ultrawork|ulw)')
 const REMINDER =
   '<omo-ultrawork-reminder>ultrawork mode is already armed for this session - the ultrawork directive above remains binding; re-read it and continue. If the directive is no longer in your context, invoke the oh-my-claude:ultrawork skill.</omo-ultrawork-reminder>'
 
-/** `ulw plan ...` asks for a plan. Without this a small model takes it for ultrawork alone and changes the code. */
-const NAMES_SKILL =
-  ' The same prompt also names another ulw skill, see the pointers after this text. When the user asks for it, invoke it before anything else: its steps, its deliverable and its end replace those of ultrawork mode. `ulw plan` asks for a plan file and for no other change.'
+/**
+ * `ulw plan ...` asks for a plan. Without this a small model takes it for ultrawork alone and changes the code.
+ * mass-ulw has no end of its own: it only says how ultrawork hands out the work.
+ */
+function skillFirst(pointers: readonly string[]): string {
+  const [name] = pointers.flatMap((text) => /^<omo-(ulw-[a-z]+)-/.exec(text)?.[1] ?? [])
+  if (name === undefined) return ''
+  const only = name === 'ulw-plan' ? ' It asks for a plan file and for no other change.' : ''
+  return ` The same prompt also names ${name}. When the user asks to run it, your first tool call loads \`oh-my-claude:${name}\` with the Skill tool, before the notepad, the goal and the todos. Its steps, its deliverable and its end replace those of ultrawork mode.${only}`
+}
 
 const FANOUT_REMINDER = `ultrawork mode is active and this session just started its todo list. Before working any todo:
 1. SIZE the work: weigh the todo count, each task's scope, and the total effort.
@@ -37,9 +44,7 @@ export async function ultraworkPrompt($: EngineInterface, e: PromptSubmitInput, 
   const visible = stripQuotedRegions(command === undefined ? e.text : `${prefix} ${e.command?.args ?? ''}`)
   const loop = { root: $.plugin.root, sessionId: await $.session.id() }
   const pointers = skillPointers(visible, command, config.disabled_skills, loop)
-  // mass-ulw has no end of its own: it only says how ultrawork hands out the work.
-  const more = pointers.some((text) => text.startsWith('<omo-ulw-')) ? NAMES_SKILL : ''
-  return [...(await arm($, e.text, command, visible.slice(prefix.length), config, more)), ...pointers]
+  return [...(await arm($, e.text, command, visible.slice(prefix.length), config, skillFirst(pointers))), ...pointers]
 }
 
 /** `request` is what may ask for the mode: the prompt, or the arguments of a bundled skill's command. */

@@ -187,12 +187,13 @@ describe('pointer texts', () => {
 describe('ultrawork in one session', () => {
   test('a skill named beside the keyword comes before the mode, but mass ulw is the mode', async ($, on) => {
     session(on)
-    const goesFirst = (text = '') => text.includes('invoke it before anything else')
-    expect(goesFirst((await submit($, 'mass ulw the tests'))[0])).toBe(false)
-    expect(goesFirst((await submit($, 'ulw plan the export'))[0])).toBe(true)
+    const first = async (text: string) =>
+      /your first tool call loads `oh-my-claude:([a-z-]+)`/.exec((await submit($, text))[0] ?? '')?.[1]
+    expect(await first('mass ulw the tests')).toBe(undefined)
+    expect(await first('ulw plan the export')).toBe('ulw-plan')
     await compact($)
-    expect(goesFirst((await submit($, 'ulw plan the export'))[0])).toBe(true)
-    expect(goesFirst((await submit($, 'ulw go on'))[0])).toBe(false)
+    expect(await first('ulw loop over the export')).toBe('ulw-loop')
+    expect(await first('ulw go on')).toBe(undefined)
   })
 
   test('the directive comes once, then the reminder, and again after a compaction', async ($, on) => {

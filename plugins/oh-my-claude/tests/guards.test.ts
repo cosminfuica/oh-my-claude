@@ -310,10 +310,10 @@ describe('disabled skills', () => {
   })
 
   test('so does the mode whose keyword is switched off', () => {
-    const text = '{"keyword_detector":{"disabled_keywords":["ultrawork"]}}'
+    const text = '{"keyword_detector":{"disabled_keywords":["ultrawork","hyperplan"]}}'
     const { config } = resolveConfig([{ path: 'user', text }])
-    expect(withoutDisabledSkills('- oh-my-claude:ultrawork: a\n- oh-my-claude:ulw-plan: b', config)).toBe(
-      '- oh-my-claude:ulw-plan: b',
+    expect(withoutDisabledSkills('- oh-my-claude:ultrawork: a\n- oh-my-claude:hyperplan: b', config)).toBe(
+      '- oh-my-claude:hyperplan: b',
     )
   })
 })

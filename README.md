@@ -136,4 +136,4 @@ The programs under `plugins/oh-my-claude` that come from omo's TypeScript are bu
 
 ## Licence
 
-This is a modified, independent port and has no connection to the omo project or to Anthropic. Most skill texts and several programs come from oh-my-openagent under the [Sustainable Use License 1.0](plugins/oh-my-claude/licenses/oh-my-openagent.md). You may use them for your own or internal business purposes and pass them on free of charge for non-commercial purposes. [NOTICE.md](plugins/oh-my-claude/NOTICE.md) lists each part and its terms. Code written for this port is under [Apache 2.0](LICENSE).
+This is a modified, independent port and has no connection to the omo project or to Anthropic. Most skill texts and several programs come from oh-my-openagent under the [Sustainable Use License 1.0](plugins/oh-my-claude/licenses/oh-my-openagent.md). You may use them only for your own internal business, non-commercial or personal purposes, and pass them on only free of charge and for non-commercial purposes. [NOTICE.md](plugins/oh-my-claude/NOTICE.md) lists each part and its terms. Code written for this port is under [Apache 2.0](LICENSE).

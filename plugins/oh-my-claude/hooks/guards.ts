@@ -385,8 +385,9 @@ export function disabledCommand({ command }: PromptSubmitInput, config: Config):
 }
 
 export function withoutDisabledSkills(listing: string, config: Config): string {
-  // The model would start the mode by itself when it reads a keyword that the person switched off.
-  const hidden = [...config.disabled_skills, ...config.keyword_detector.disabled_keywords]
+  // The model would start the mode by itself when it reads the keyword that the person switched off.
+  const isOff = config.keyword_detector.disabled_keywords.includes('ultrawork')
+  const hidden = isOff ? [...config.disabled_skills, 'ultrawork'] : config.disabled_skills
   const isDisabled = (entry: string) => hidden.some((name) => entry.startsWith(`- ${PLUGIN}:${name}:`))
   return listing
     .split(/\n(?=- )/)

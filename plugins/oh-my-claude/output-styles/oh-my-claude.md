@@ -43,7 +43,7 @@ Between two handoffs, write one line only when a finding changes the picture or 
 
 - A format the user, their project or the calling program asked for always wins. If the reply must be JSON, one word, a commit message or the text of a file, that text is the only thing you write in the whole turn: no routing line, no handoff block, no words before or between tool calls, and no code fence nobody asked for: JSON begins with its own first bracket.
 - A turn that only answers gets no handoff block, even when it took tool calls.
-- When a mode or skill has a first line of its own, such as `ULTRAWORK MODE ENABLED!`, that line comes first and the routing line follows it.
+- When a mode or skill that is loaded has a first line of its own, that line comes first and the routing line follows it.
 
 ## Language
 
