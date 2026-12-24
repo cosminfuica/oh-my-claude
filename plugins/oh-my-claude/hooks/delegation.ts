@@ -1,0 +1,351 @@
+import type {
+  AgentSpawnInput,
+  AgentSpawnResult,
+  EngineInterface,
+  PromptSubmitInput,
+  ToolCallInput,
+} from 'claude-code'
+import { ALIASES, CATEGORIES, MEMORY_AGENTS, READ_ONLY, type Rung, RUNGS } from './agents'
+import { type AgentSettings, type Config, configHome } from './config'
+import { writingPart } from './read-only'
+import { claudeFolder, errorText, isHuman, readText, skillText, STATE_DIR, type ToolAnswer } from './shared'
+
+const PLAN_FILE = /(^|[\\/])\.oh-my-claude[\\/]plans[\\/][^\\/]+\.md$/i
+const PLAN_FILES = /[^\s"'`()[\]]*\.oh-my-claude[\\/]plans[\\/][^\s"'`()[\]/\\]+\.md/gi
+const EXECUTE_SKILL = /[\\/]skills[\\/]ulw-execute[\\/]SKILL\.md$/i
+const INJECTED = /<(ultrawork-mode|system-reminder)>[\s\S]*?<\/\1>|<skill\s+name="[^"]*"[\s\S]*?(?:<\/skill>|$)/gi
+const PLAN_REQUESTS = [
+  /\bulw[-_ ]?plan\b/i,
+  /\b(?:make|write|create|draw|draft|build)\s+(?:me\s+)?(?:a|an|the)?\s*(?:work|implementation|action)?\s*plan\b/i,
+  /\bplan\b[^.!?\n]{0,40}\bbefore\s+(?:you\s+)?(?:cod(?:e|ing)|implement|start|work)/i,
+  /\bbefore\s+(?:you\s+)?(?:cod(?:e|ing)|implement|start)\b[^.!?\n]{0,40}\bplan\b/i,
+  /\bplan\s+(?:it|this|that|the\s+work)\s+(?:out\s+)?first\b/i,
+  /계획(?:서)?(?:부터|을|를|\s)*\s*(?:먼저\s*)?(?:세워|세우|짜|작성해|수립해)/,
+  /(?:먼저|우선)\s*계획(?:서)?(?:을|를)?\s*(?:세워|세우|짜|작성해|수립해)/,
+]
+
+const ONE_SHOT = `<system-reminder>
+The plan reviewer is a one-shot plan-review specialist. The only verbs available are Agent (create), TaskStop (cancel), and reading its output file; SendMessage is refused in every state - while running, while pending, and after completion - because each plan-reviewer session runs a single review to completion without external steering.
+
+The harness already replaced the spawn prompt with the canonical plan-review contract: a single .oh-my-claude/plans/*.md path, analyzed for contradictions and blocking issues only. Any other prompt content the caller supplied was discarded before launch.
+
+Appealing to, briefing, or explaining anything to the plan reviewer is strictly forbidden. The reviewer does not accept context, clarifications, or follow-up instructions; it works solely from the plan document.
+
+To get another review round after editing the plan, spawn a NEW plan-reviewer task. Do not attempt to revive or message the completed session.
+</system-reminder>`
+
+/** Whether an agent exists only because the person's settings name it, under `categories` or `agents`. */
+export const isOwn = (name: string): boolean => !Object.hasOwn(RUNGS, name)
+
+/** The agents that Claude may start: the bundled ones, then the person's own. */
+export const agentNames = (config: Config): string[] =>
+  [...new Set([RUNGS, config.categories, config.agents].flatMap(Object.keys))].filter(
+    (name) => !MEMORY_AGENTS.some((agent) => agent === `oh-my-claude:${name}`),
+  )
+
+export const settingsOf = (config: Config, name: string): AgentSettings => ({
+  ...(CATEGORIES.has(name) || isOwn(name) ? config.categories[name] : {}),
+  ...config.agents[name],
+})
+
+export function excludedBy(model: string, patterns: readonly string[]): string | undefined {
+  const id = ALIASES[model] ?? model
+  return patterns.find((pattern) => {
+    const parts = pattern.trim().split('*')
+    const wanted = new RegExp(`^${parts.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i')
+    return pattern.trim() !== '' && [model, id, `anthropic/${id}`].some((name) => wanted.test(name))
+  })
+}
+
+const OWN_AGENT_BASE = 'unspecified-low'
+
+export function choicesOf(name: string, config: Config): Rung[] {
+  const { model } = settingsOf(config, name)
+  return [...(model ? [[model] as const] : []), ...(RUNGS[isOwn(name) ? OWN_AGENT_BASE : name] ?? [])]
+}
+
+/** The models the settings leave for an agent. */
+export const rungsOf = (name: string, config: Config): Rung[] =>
+  choicesOf(name, config).filter(([one]) => excludedBy(one, config.exclude_models) === undefined)
+
+export const isUsable = (name: string, config: Config): boolean =>
+  !settingsOf(config, name).disable && rungsOf(name, config).length > 0
+
+const MAX_PROMPT_BYTES = 256 * 1024
+
+/**
+ * What `prompt_append` adds: its text, or that of the file a `file://` address names. A project's settings come with
+ * its repository, so only files of the project and of the person's settings folder are read, links followed.
+ */
+async function promptAppend($: EngineInterface, name: string, value: string | undefined): Promise<string | undefined> {
+  if (!value?.startsWith('file://')) return value
+  const [root, own, home = '~'] = await Promise.all([$.session.root(), configHome($), $.env.get('HOME')])
+  let path = value.slice(7)
+  try {
+    path = decodeURIComponent(path)
+  } catch {
+    // A bare % is part of the name then.
+  }
+  path = path.replace(/^~(?=\/)/, () => home)
+  const land = async (one: string) => $.fs.stat(one, { resolve: true }).catch(() => undefined)
+  const [file, ...folders] = await Promise.all([path.startsWith('/') ? path : `${root}/${path}`, root, own].map(land))
+  const isAllowed = folders.some((folder) => folder?.realPath && file?.realPath?.startsWith(`${folder.realPath}/`))
+  if (file?.realPath && isAllowed && file.size <= MAX_PROMPT_BYTES) {
+    const text = await readText($, file.realPath)
+    // A file in another encoding than UTF-8 reads as text full of this sign.
+    if (text !== undefined && !text.includes('\ufffd')) return text
+  }
+  $.ui.log(`prompt_append of "${name}" was not read: ${value}. It takes a UTF-8 file of 256 KB at most in the project or in ${own}.`)
+  return undefined
+}
+
+/** Registers the bundled agents again where the person's settings change them, and adds the person's own. */
+export async function delegationStart($: EngineInterface, config: Config): Promise<void> {
+  for (const name of agentNames(config)) {
+    const settings = settingsOf(config, name)
+    const [model, effort] = rungsOf(name, config)[0] ?? []
+    if (settings.disable || model === undefined) continue
+    if (Object.keys(settings).length === 0 && model === RUNGS[name]?.[0]?.[0]) continue
+    const file = await $.fs.read(`${$.plugin.root}/agents/${isOwn(name) ? OWN_AGENT_BASE : name}.md`)
+    const [, head = '', body = ''] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(file) ?? []
+    const field = (key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(head)?.[1]
+    const names = (key: string) => field(key)?.split(', ')
+    const description = isOwn(name) ? `Tasks of the kind "${name}".` : JSON.parse(field('description') ?? '""')
+    const spec = {
+      name,
+      description: settings.description ?? (description as string),
+      prompt: [settings.prompt ?? body.trim(), await promptAppend($, name, settings.prompt_append)]
+        .filter(Boolean)
+        .join('\n\n'),
+      model,
+      effort: settings.effort ?? effort ?? field('effort'),
+      ...(field('tools') && { tools: names('tools') }),
+      ...(field('disallowedTools') && { disallowedTools: names('disallowedTools') }),
+      ...(field('omitClaudeMd') && { omitClaudeMd: true as const }),
+    }
+    await $.agent
+      .register(spec)
+      .catch((error) => $.ui.log(`The agent "${name}" of your settings was not added: ${errorText(error)}`))
+  }
+}
+
+/** A model cannot open the plan gate itself. */
+export async function delegationPrompt($: EngineInterface, e: PromptSubmitInput): Promise<string[]> {
+  if (!isHuman(e.origin)) return []
+  const command = e.command?.name
+  if (command === 'oh-my-claude:ulw-execute')
+    await $.state.set({ plugin: 'oh-my-claude', key: 'plan_executing' }, true, { lasts: 'transcript' })
+  const said = (e.command?.args ?? e.text).replace(INJECTED, '')
+  if (command === 'oh-my-claude:ulw-plan' || PLAN_REQUESTS.some((pattern) => pattern.test(said)))
+    await $.state.set({ plugin: 'oh-my-claude', key: 'plan_requested' }, true, { lasts: 'transcript' })
+  return []
+}
+
+export async function isReadOnlyAgent($: EngineInterface, id: string | undefined): Promise<boolean> {
+  if (id === undefined) return false
+  const type =
+    (await $.agent.list()).find((agent) => agent.id === id)?.type ??
+    (await $.state.get({ plugin: 'oh-my-claude', key: 'workflow_agents', id })).value
+  return type !== undefined && READ_ONLY.has(type)
+}
+
+/** Keeps read-only agents read-only, and refuses messages to the plan reviewer. A returned text refuses the call. */
+export async function delegationBeforeTool($: EngineInterface, e: ToolCallInput): Promise<string | undefined> {
+  if (e.tool === 'SendMessage') {
+    const to = String(e.to)
+    const agent = (await $.agent.list()).find((one) => [one.id, one.name, one.teammateId].includes(to))
+    return agent?.type === 'oh-my-claude:plan-reviewer' ? ONE_SHOT : undefined
+  }
+  if (e.tool !== 'Bash' || !(await isReadOnlyAgent($, e.agentId))) return undefined
+  const part = writingPart(e.command)
+  if (part === undefined) return undefined
+  return (
+    `The curated Bash tool accepts read-only operations only: file and text readers, \`rg\`, \`find\`, git and gh ` +
+    `commands that read, and curl GET requests over HTTPS, with no redirection to a file. ` +
+    `Refused: \`${part.slice(0, 200)}\`. ` +
+    `Get what you need with a command that reads, or report what you could not check.`
+  )
+}
+
+async function planTouched($: EngineInterface, e: ToolCallInput, answer: ToolAnswer): Promise<string | undefined> {
+  if (e.tool === 'Bash' && e.command.includes('scaffold-plan.mjs')) {
+    const made = /^\w+: (\.oh-my-claude\/plans\/\S+\.md)$/m.exec(answer.text ?? '')?.[1]
+    return made && `${await $.session.cwd()}/${made}`
+  }
+  if ((e.tool !== 'Read' && e.tool !== 'Write' && e.tool !== 'Edit') || !PLAN_FILE.test(e.file_path)) return undefined
+  return e.file_path.replaceAll('\\', '/')
+}
+
+export async function delegationAfterTool($: EngineInterface, e: ToolCallInput, answer: ToolAnswer): Promise<void> {
+  if (e.agentId !== undefined || answer.isError) return
+  if (
+    (e.tool === 'Skill' && /^(oh-my-claude:)?ulw-execute$/.test(e.skill)) ||
+    (e.tool === 'Read' && EXECUTE_SKILL.test(e.file_path))
+  )
+    await $.state.set({ plugin: 'oh-my-claude', key: 'plan_executing' }, true, { lasts: 'transcript' })
+  const path = await planTouched($, e, answer)
+  if (path === undefined) return
+  // shortcut: of two plans touched by parallel calls one may go unnoted. Give each plan its own state if that bites.
+  const { value: plans = [] } = await $.state.get({ plugin: 'oh-my-claude', key: 'plans_touched' })
+  const count = (plans.find((plan) => plan.path === path)?.count ?? 0) + 1
+  await $.state.set(
+    { plugin: 'oh-my-claude', key: 'plans_touched' },
+    [...plans.filter((plan) => plan.path !== path), { path, count }],
+    { lasts: 'transcript' },
+  )
+}
+
+/** Why the plan gate refuses an agent, or undefined when it is open. */
+async function planGate($: EngineInterface, name: string): Promise<string | undefined> {
+  const executing = await $.state.get({ plugin: 'oh-my-claude', key: 'plan_executing' })
+  if (executing.value)
+    return (
+      `Agent "${name}" is plan-gated and cannot be spawned: the ulw-execute skill was already invoked in this ` +
+      `session, so plan review is no longer available. Continue the work directly or choose another agent.`
+    )
+  const requested = await $.state.get({ plugin: 'oh-my-claude', key: 'plan_requested' })
+  if (!requested.value)
+    return (
+      `Agent "${name}" is plan-gated: it is available only after the user explicitly requests the ulw-plan ` +
+      `workflow in this session, and no such request was made. Do not attempt to unlock this gate yourself - ` +
+      `retrying this spawn will keep failing. Continue without plan review (self-review instead), or ask the user ` +
+      `to start the workflow themselves by running /oh-my-claude:ulw-plan or by asking for a plan in their own words.`
+    )
+  const plans = await $.state.get({ plugin: 'oh-my-claude', key: 'plans_touched' })
+  if (!plans.value?.length)
+    return (
+      `Agent "${name}" is plan-gated: no plan artifact (${STATE_DIR}/plans/*.md) was touched in this session, ` +
+      `so there is no plan to review yet. Complete the ulw-plan workflow so it produces a plan file, then retry.`
+    )
+  return undefined
+}
+
+async function planToReview($: EngineInterface, prompt: string): Promise<{ path: string } | { deny: string }> {
+  const { value: touched = [] } = await $.state.get({ plugin: 'oh-my-claude', key: 'plans_touched' })
+  const named = [...new Set((prompt.match(PLAN_FILES) ?? []).map((path) => path.replaceAll('\\', '/')))]
+  if (named.length > 1)
+    return {
+      deny:
+        `plan-reviewer reviews exactly one plan, but the prompt names ${named.length}: ${named.join(', ')}. ` +
+        `Pass a single ${STATE_DIR}/plans/*.md path.`,
+    }
+  const [only] = named
+  if (only === undefined) {
+    // The plan used most, and of equals the latest.
+    const [top] = touched.toReversed().sort((a, b) => b.count - a.count)
+    if (top) return { path: top.path }
+    return {
+      deny:
+        `plan-reviewer requires exactly one ${STATE_DIR}/plans/*.md path: include the plan path in the prompt, ` +
+        `or touch the plan file in this session first.`,
+    }
+  }
+  const root = await $.session.root()
+  const isAbsolute = (path: string) => /^([\\/]|[a-z]:[\\/])/i.test(path)
+  const absolute = (path: string) => (isAbsolute(path) ? path : `${root}/${path}`)
+  const land = (path: string) => $.fs.stat(absolute(path), { resolve: true }).catch(() => undefined)
+  const file = await land(only)
+  for (const { path } of touched)
+    if (absolute(path) === absolute(only) || (file?.realPath && (await land(path))?.realPath === file.realPath))
+      return { path }
+  const folder = (await land(`${STATE_DIR}/plans`))?.realPath
+  if (folder && file?.kind === 'file' && file.realPath?.replace(/[\\/][^\\/]*$/, '') === folder)
+    return { path: file.realPath }
+  const shown = isAbsolute(only) ? only : `${only} (resolved against ${root})`
+  return {
+    deny:
+      `plan-reviewer cannot review ${shown}: it is not an existing plan file directly inside this project's ` +
+      `${STATE_DIR}/plans directory and no plan touched in this session resolves to it. ` +
+      `Pass the path of an existing plan.`,
+  }
+}
+
+const served = new Map<string, Promise<boolean>>()
+
+/**
+ * Whether this account may use a model. A launch on a model it lacks starts and then dies with an API error, so the
+ * answer has to come first. Only a clear refusal counts; a busy or unreachable API does not.
+ */
+async function isServed($: EngineInterface, model: string): Promise<boolean> {
+  const known = served.get(model)
+  if (known) return known
+  const asked = $.model.complete({ model, prompt: 'Reply with: ok', maxTokens: 1, effort: 'low' }).then(
+    (answer) =>
+      answer.isAnswered ||
+      answer.reason !== 'api-error' ||
+      !(['model_not_found', 'billing_error'].includes(answer.error) || answer.status === 403),
+    () => true,
+  )
+  served.set(model, asked)
+  return asked
+}
+
+const SKILL_REQUEST = /First invoke the Skill tool with (`[^.\n]+`)\.\s*/
+
+/**
+ * Puts the skills that a prompt names in front of it, as omo does. This is for agents without the Skill tool, which
+ * would bring the list of all skills into each of them. One that is not found leaves the prompt as it is.
+ */
+async function pasteSkills($: EngineInterface, prompt: string, config: Config): Promise<string> {
+  const [request = '', list = ''] = SKILL_REQUEST.exec(prompt) ?? []
+  const blocks: string[] = []
+  for (const [, prefix, name = ''] of list.matchAll(/`(oh-my-claude:)?([\w:-]+)`/g)) {
+    const folders = prefix ? [] : [`${await $.session.root()}/.claude/skills`, `${await claudeFolder($)}/skills`]
+    if (!config.disabled_skills.includes(name)) folders.push(`${$.plugin.root}/skills`)
+    let text: string | undefined
+    for (const folder of folders) text ??= await skillText($, `${folder}/${name}`).catch(() => undefined)
+    if (text === undefined) return prompt
+    blocks.push(`<skill name="${name}">\n${text}\n</skill>\n\n`)
+  }
+  return blocks.join('') + prompt.replace(request, '')
+}
+
+export async function delegationSpawn(
+  $: EngineInterface,
+  e: AgentSpawnInput,
+  config: Config,
+): Promise<AgentSpawnInput | { deny: string }> {
+  const name = e.subagentType.replace(/^oh-my-claude:/, '')
+  const isOurs = name !== e.subagentType && agentNames(config).includes(name)
+  if (e.resume) return isOurs && name === 'plan-reviewer' ? { deny: ONE_SHOT } : e
+  if (e.model !== undefined) {
+    const pattern = excludedBy(e.model, config.exclude_models)
+    if (pattern !== undefined)
+      return {
+        deny:
+          `The task model pin "${e.model}" resolves to ${ALIASES[e.model] ?? e.model}, ` +
+          `which exclude_models in settings.jsonc keeps out ("${pattern}").`,
+      }
+  }
+  if (!isOurs) return e
+  const kind = CATEGORIES.has(name) ? 'category' : 'agent'
+  if (settingsOf(config, name).disable)
+    return { deny: `${kind === 'category' ? 'Category' : 'Agent'} "${name}" is disabled by settings.jsonc` }
+  let { prompt } = e
+  if (name === 'plan-consultant' || name === 'plan-reviewer') {
+    const closed = await planGate($, name)
+    if (closed !== undefined) return { deny: closed }
+  }
+  if (name === 'plan-reviewer') {
+    const plan = await planToReview($, prompt)
+    if ('deny' in plan) return plan
+    prompt = `Review the work plan at ${plan.path} for contradictions and blocking issues.`
+  } else if (READ_ONLY.has(e.subagentType)) prompt = await pasteSkills($, prompt, config)
+  if (e.model !== undefined) return { ...e, prompt }
+  for (const [model] of rungsOf(name, config))
+    if (!/fable/i.test(model) || (await isServed($, model))) return { ...e, prompt, model }
+  const attempted = rungsOf(name, config).map(([model]) => model)
+  return { deny: `No available model for ${kind} "${name}" (attempted ${attempted.join(', ') || 'none'}).` }
+}
+
+/** Remembers which agents of a workflow are read-only: `$.agent.list()` does not show a workflow's agents. */
+export async function delegationSpawned(
+  $: EngineInterface,
+  e: AgentSpawnInput,
+  spawned: AgentSpawnResult,
+): Promise<void> {
+  // shortcut: a stalled workflow agent that the engine starts again has an id no hook sees, so its Bash is unchecked.
+  if (e.workflow === undefined || spawned.deny !== undefined || spawned.agentId === undefined) return
+  if (READ_ONLY.has(e.subagentType))
+    await $.state.set({ plugin: 'oh-my-claude', key: 'workflow_agents', id: spawned.agentId }, e.subagentType)
+}
