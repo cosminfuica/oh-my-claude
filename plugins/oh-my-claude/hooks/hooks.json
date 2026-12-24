@@ -1,0 +1,15 @@
+{
+  "modules": ["./register.ts"],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"$CLAUDE_ENV_FILE\" ] || [ \"$OS\" = Windows_NT ] || echo '[ ! -r \"${OH_MY_CLAUDE_KILL_GUARD-}/env.sh\" ] || . \"$OH_MY_CLAUDE_KILL_GUARD/env.sh\"' >> \"$CLAUDE_ENV_FILE\""
+          }
+        ]
+      }
+    ]
+  }
+}
