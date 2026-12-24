@@ -1,0 +1,174 @@
+{
+  "typescript": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".ts"],
+    "extensionToLanguage": {".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript", ".jsx": "javascriptreact", ".mjs": "javascript", ".cjs": "javascript", ".mts": "typescript", ".cts": "typescript"},
+    "initializationOptions": {"tsserver": {"useSyntaxServer": "never"}, "disableAutomaticTypingAcquisition": true}
+  },
+  "vue": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".vue"],
+    "extensionToLanguage": {".vue": "vue"}
+  },
+  "astro": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".astro"],
+    "extensionToLanguage": {".astro": "astro"},
+    "initializationOptions": {"typescript": {"tsdk": "node_modules/typescript/lib"}}
+  },
+  "svelte": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".svelte"],
+    "extensionToLanguage": {".svelte": "svelte"}
+  },
+  "biome": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".json"],
+    "extensionToLanguage": {".json": "json", ".jsonc": "jsonc", ".css": "css", ".graphql": "graphql", ".gql": "graphql", ".html": "html"}
+  },
+  "gopls": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".go"],
+    "extensionToLanguage": {".go": "go"}
+  },
+  "ruby-lsp": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".rb"],
+    "extensionToLanguage": {".rb": "ruby", ".rake": "ruby", ".gemspec": "ruby", ".ru": "ruby"}
+  },
+  "basedpyright": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".py"],
+    "extensionToLanguage": {".py": "python", ".pyi": "python"}
+  },
+  "elixir-ls": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".ex"],
+    "extensionToLanguage": {".ex": "elixir", ".exs": "elixir"}
+  },
+  "zls": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".zig"],
+    "extensionToLanguage": {".zig": "zig", ".zon": "zig"}
+  },
+  "csharp": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".cs"],
+    "extensionToLanguage": {".cs": "csharp"}
+  },
+  "fsharp": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".fs"],
+    "extensionToLanguage": {".fs": "fsharp", ".fsi": "fsharp", ".fsx": "fsharp", ".fsscript": "fsharp"}
+  },
+  "sourcekit-lsp": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".swift"],
+    "extensionToLanguage": {".swift": "swift", ".m": "objective-c", ".mm": "objective-cpp"}
+  },
+  "rust": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".rs"],
+    "extensionToLanguage": {".rs": "rust"}
+  },
+  "clangd": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".c"],
+    "extensionToLanguage": {".c": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".c++": "cpp", ".h": "c", ".hpp": "cpp", ".hh": "cpp", ".hxx": "cpp", ".h++": "cpp"}
+  },
+  "bash": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".sh"],
+    "extensionToLanguage": {".sh": "shellscript", ".bash": "shellscript", ".zsh": "shellscript", ".ksh": "shellscript"}
+  },
+  "jdtls": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".java"],
+    "extensionToLanguage": {".java": "java"}
+  },
+  "yaml-ls": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".yaml"],
+    "extensionToLanguage": {".yaml": "yaml", ".yml": "yaml"}
+  },
+  "lua-ls": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".lua"],
+    "extensionToLanguage": {".lua": "lua"}
+  },
+  "php": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".php"],
+    "extensionToLanguage": {".php": "php"}
+  },
+  "dart": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".dart"],
+    "extensionToLanguage": {".dart": "dart"}
+  },
+  "terraform": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".tf"],
+    "extensionToLanguage": {".tf": "terraform", ".tfvars": "terraform-vars"}
+  },
+  "prisma": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".prisma"],
+    "extensionToLanguage": {".prisma": "prisma"}
+  },
+  "ocaml-lsp": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".ml"],
+    "extensionToLanguage": {".ml": "ocaml", ".mli": "ocaml"}
+  },
+  "texlab": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".tex"],
+    "extensionToLanguage": {".tex": "latex", ".bib": "bibtex"}
+  },
+  "dockerfile": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".dockerfile"],
+    "extensionToLanguage": {".dockerfile": "dockerfile"}
+  },
+  "gleam": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".gleam"],
+    "extensionToLanguage": {".gleam": "gleam"}
+  },
+  "clojure-lsp": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".clj"],
+    "extensionToLanguage": {".clj": "clojure", ".cljs": "clojure", ".cljc": "clojure", ".edn": "clojure"}
+  },
+  "nixd": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".nix"],
+    "extensionToLanguage": {".nix": "nix"}
+  },
+  "tinymist": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".typ"],
+    "extensionToLanguage": {".typ": "typst", ".typc": "typst"}
+  },
+  "haskell-language-server": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".hs"],
+    "extensionToLanguage": {".hs": "haskell", ".lhs": "haskell"}
+  },
+  "kotlin-ls": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".kt"],
+    "extensionToLanguage": {".kt": "kotlin", ".kts": "kotlin"}
+  },
+  "julials": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".jl"],
+    "extensionToLanguage": {".jl": "julia"}
+  },
+  "razor": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "lsp", "launch", ".razor"],
+    "extensionToLanguage": {".razor": "razor", ".cshtml": "razor"}
+  }
+}
