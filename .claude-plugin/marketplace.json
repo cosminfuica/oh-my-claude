@@ -1,0 +1,12 @@
+{
+  "name": "oh-my-claude",
+  "description": "omo's agent workflows, rebuilt on Claude Code's own features",
+  "owner": { "name": "cosminfuica" },
+  "plugins": [
+    {
+      "name": "oh-my-claude",
+      "source": "./plugins/oh-my-claude",
+      "description": "A standalone Claude Code port of omo's ultrawork, planning, research, review and memory workflows."
+    }
+  ]
+}

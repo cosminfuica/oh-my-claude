@@ -1,0 +1,13 @@
+{
+  "name": "oh-my-claude",
+  "displayName": "Oh My Claude",
+  "version": "0.1.0",
+  "description": "A standalone Claude Code port of omo's ultrawork, planning, research, review and memory workflows. Type ulw to start.",
+  "author": { "name": "cosminfuica", "url": "https://github.com/cosminfuica" },
+  "homepage": "https://github.com/cosminfuica/oh-my-claude",
+  "repository": "https://github.com/cosminfuica/oh-my-claude",
+  "license": "SEE LICENSE IN NOTICE.md",
+  "keywords": ["omo", "ultrawork", "agents", "workflows", "planning"],
+  "engines": { "claude-code": ">=2.1.358" },
+  "types": "./types/index.d.ts"
+}

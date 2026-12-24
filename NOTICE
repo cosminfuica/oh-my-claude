@@ -1,0 +1,8 @@
+Oh My Claude
+
+The Apache License 2.0 in the file LICENSE covers the code that was written for
+this repository. Most of the plugin is adapted from oh-my-openagent (omo) and
+stays under the Sustainable Use License 1.0. That licence allows sharing only
+free of charge and for non-commercial purposes.
+
+plugins/oh-my-claude/NOTICE.md lists the terms of each part.

@@ -1,0 +1,7 @@
+node_modules/
+.oh-my-claude/
+.DS_Store
+__pycache__/
+*.pyc
+plugins/oh-my-claude/.claude-plugin/types/
+plugins/oh-my-claude/tsconfig.json
