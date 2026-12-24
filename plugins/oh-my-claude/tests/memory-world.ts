@@ -42,6 +42,8 @@ export function memoryWorld(on: On, notes: Record<string, string> = {}, settings
     transcript: '',
     /** What the model answers, call by call. After the last it says nothing. */
     answers: [] as ApiContentBlock[][],
+    /** The API fails. */
+    isDown: false,
   }
   const saved = new Map<string, string>()
   const kindOf = (path: string) =>
@@ -121,6 +123,7 @@ export function memoryWorld(on: On, notes: Record<string, string> = {}, settings
     world.requests.push(e)
     const content = world.answers.shift() ?? []
     const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    if (world.isDown) return { value: { isAnswered: false, reason: 'api-error', error: 'server_error', usage } } as never
     return { value: { isAnswered: true as const, text: '', content, usage } }
   })
   on('agent.spawn', (_$, e) => {

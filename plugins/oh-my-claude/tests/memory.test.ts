@@ -1,5 +1,6 @@
 import type { ModelCompleteInput } from 'claude-code'
 import { describe, type Engine, expect, test } from 'claude-code/testing'
+import type { MemoryActivity } from '../types'
 import { AWS_KEY, endTurn, HISTORY, MEMORY, memoryWorld, ROOT, runFolder, RUNS, say, typed } from './memory-world'
 
 const VPN = '---\nname: vpn\ndescription: deploy script needs VPN; without it the run hangs\n---\n\nThe host is inside the VPN.\n'
@@ -69,6 +70,22 @@ describe('the cost and the limits of recall', () => {
     expect(world.requests.at(-1)?.prompt).toContain('<path>vpn.md</path>')
   })
 
+  test('a look that failed counts as failed until one works', async ($, on) => {
+    const states: unknown[] = []
+    on('state.set', { key: 'memory_activity' }, (_$, e, next) => {
+      states.push((e.value as MemoryActivity).hasFailed)
+      return next(e)
+    })
+    const world = memoryWorld(on, { 'vpn.md': VPN, 'db.md': VPN.replaceAll('deploy', 'database') })
+    world.isDown = true
+    await say($, world, 'deploy it now')
+    expect(states).toEqual([undefined, true])
+    world.isDown = false
+    await world.clock.advance(60_000)
+    await say($, world, 'migrate the database')
+    expect(states.slice(2)).toEqual([true, false])
+  })
+
   test('a file that the person keeps from Claude is kept from the advisor', async ($, on) => {
     const world = memoryWorld(on, { 'vpn.md': VPN, '/w/.env': 'HOST=hr', '/w/a.ts': 'HOST' })
     world.denied = ['/w/.env']
@@ -84,15 +101,13 @@ describe('the cost and the limits of recall', () => {
     const world = memoryWorld(on, { ...settings, 'vpn.md': VPN, 'person-ana.md': VPN, '/home/me/.claude/projects/-w/s1.jsonl': 'x' })
     world.transcript = `${ROW}\n`
     await say($, world, 'run the deploy script')
-    expect(await typed($, 'people', 'ana --ask "who is it"')).toBe('exclude_models in settings.jsonc leaves no model that could answer')
+    expect(await typed($, 'people', 'ana --ask "who is it"')).toBe('your settings leave no model that could answer')
     expect(world.requests.length).toBe(0)
     expect(await typed($, 'dream')).toBe('dream run dream-run-1 reserved')
     expect(world.agents.map(({ model }) => model)).toEqual(['claude-sonnet-5'])
     world.disk.set('/w/.oh-my-claude/settings.jsonc', '{"exclude_models":["*haiku*","*sonnet*"]}')
     await say($, world, 'go on')
-    expect(await typed($, 'dream')).toBe(
-      'dream request was not started: exclude_models in settings.jsonc leaves no model for it',
-    )
+    expect(await typed($, 'dream')).toBe('dream request was not started: your settings leave no model for it')
   })
 })
 
