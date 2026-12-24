@@ -343,6 +343,19 @@ test('the brief has the newest request, however long, and the files from before 
   expect(brief).toContain('Files touched, most recent first:\n- src/parse.ts\n- src/lex.ts\n\n')
 })
 
+test('the brief leaves out the goal and the todos of a part that is switched off', async ($, on) => {
+  const { live, turn } = session(on, 412_345, [])
+  await $.tool.call({ tool: 'mcp__oh-my-claude__create_goal', objective: 'Old goal' })
+  await $.tool.call({ tool: 'mcp__oh-my-claude__todo', op: 'init', items: ['Old task'] })
+  await turn($)
+  await handoff($, '')
+  expect(live.read(FILE)).toMatch(/Old goal[\s\S]*Old task/)
+  live.disk.set('/w/.oh-my-claude/settings.jsonc', { text: '{"disabled_components":["goal","todo"]}', at: 0 })
+  await turn($)
+  await handoff($, '')
+  expect(live.read(FILE)).not.toMatch(/Old/)
+})
+
 test('a request from before the plugin came is found, and not mistaken for what Claude Code wrote', async ($, on) => {
   const { live } = session(on, 412_345, [])
   const user = (text: string, more = {}): SessionMessage => ({ role: 'user', text, toolUses: [], ...more })

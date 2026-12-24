@@ -45,8 +45,12 @@ export async function textIfThere($: EngineInterface, path: string): Promise<str
   try {
     return await $.fs.read(path)
   } catch (error) {
-    // `stat` also sees a link that leads nowhere, for example to a disk that is not mounted.
-    if (await $.fs.stat(path).catch(() => undefined)) throw error
+    // A link that leads nowhere, for example to a disk that is not mounted, has the kind `other`, also when it is the folder.
+    const folder = path.slice(0, path.lastIndexOf('/'))
+    const [file, above] = await Promise.all(
+      [path, folder].map((one) => $.fs.stat(one).then(({ kind }): string => kind, errorText)),
+    )
+    if (!file?.endsWith('ENOENT') || above === 'other') throw error
     return undefined
   }
 }

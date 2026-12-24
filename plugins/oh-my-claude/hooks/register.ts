@@ -550,7 +550,7 @@ export const register: Register = (on) => {
   })
 
   for (const { name } of CONTINUATION_COMMANDS)
-    on('command.run', { command: name }, async ($, e) => continuationCommand($, e))
+    on('command.run', { command: name }, async ($, e) => continuationCommand($, e, (await settings($)).config))
   for (const { name } of STOP_COMMANDS) on('command.run', { command: name }, async ($, e) => stopCommand($, e))
   for (const { name } of FILES_COMMANDS) on('command.run', { command: name }, async ($, e) => filesCommand($, e))
   for (const { name } of TODO_COMMANDS) on('command.run', { command: name }, async ($, e) => todoCommand($, e))
@@ -565,7 +565,8 @@ export const register: Register = (on) => {
     on('command.run', { command: name }, async ($) => omcDoctor($, await settings($)))
   for (const { name } of PANEL_COMMANDS)
     on('command.run', { command: name }, async ($, e) => panelCommand($, e, (await settings($)).config))
-  for (const { name } of HANDOFF_COMMANDS) on('command.run', { command: name }, async ($, e) => handoffCommand($, e))
+  for (const { name } of HANDOFF_COMMANDS)
+    on('command.run', { command: name }, async ($, e) => handoffCommand($, e, (await settings($)).config))
   for (const { name } of ASK_COMMANDS) on('command.run', { command: name }, async ($, e) => answerCommand($, e))
   for (const { name } of MEMORY_COMMANDS)
     on('command.run', { command: name }, async ($, e) => memoryCommand($, e, (await settings($)).config))

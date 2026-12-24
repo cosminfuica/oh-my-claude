@@ -225,11 +225,11 @@ export async function continuationCompacted($: EngineInterface): Promise<string[
   ]
 }
 
-export async function stopContinuation($: EngineInterface): Promise<string> {
+export async function stopContinuation($: EngineInterface, hasGoals = true): Promise<string> {
   dropTurn()
   await $.state.set(STATE, { ...FRESH, stopped: true }, { lasts: 'transcript' })
   const paused = (await pauseWorks($, await $.session.root(), await $.session.id())).map((name) => `plan \`${name}\``)
-  const { value: goal } = await $.state.get(GOAL)
+  const goal = hasGoals ? (await $.state.get(GOAL)).value : undefined
   if (goal?.status === 'active') {
     await setGoal($, 'paused', 'stopped with /stop-continuation')
     paused.push('the goal')
@@ -242,9 +242,13 @@ export async function stopContinuation($: EngineInterface): Promise<string> {
   )
 }
 
-export async function continuationCommand($: EngineInterface, _e: CommandRunInput): Promise<CommandRunResult> {
+export async function continuationCommand(
+  $: EngineInterface,
+  _e: CommandRunInput,
+  { disabled_components: off }: Config,
+): Promise<CommandRunResult> {
   return {
-    text: await stopContinuation($),
+    text: await stopContinuation($, !off.includes('goal')),
     context: ['The user switched automatic continuation off for this session with /stop-continuation.'],
     isTextDisplayOnly: true,
   }

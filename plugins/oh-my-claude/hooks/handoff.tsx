@@ -218,7 +218,11 @@ async function openRuns($: EngineInterface): Promise<string[]> {
 }
 
 /** A new session that holds nothing but the brief, and no turn until the person writes. */
-export async function handoffCommand($: EngineInterface, e: CommandRunInput): Promise<CommandRunResult> {
+export async function handoffCommand(
+  $: EngineInterface,
+  e: CommandRunInput,
+  { disabled_components: off }: Config,
+): Promise<CommandRunResult> {
   const answer = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
   const argument = e.args.trim()
   if (argument === 'keep') {
@@ -230,7 +234,8 @@ export async function handoffCommand($: EngineInterface, e: CommandRunInput): Pr
     return answer(`Unknown /handoff argument "${argument}". Use /handoff to start fresh or /handoff keep to keep going.`)
   dropTurn()
   await abortTurn($)
-  const { value: goal } = await $.state.get({ plugin: 'oh-my-claude', key: 'goal' })
+  const goal = off.includes('goal') ? undefined : (await $.state.get({ plugin: 'oh-my-claude', key: 'goal' })).value
+  const { value: phases = [] } = await $.state.get({ plugin: 'oh-my-claude', key: 'todos' })
   const { value: kept } = await $.state.get(HANDOFF)
   const messages = await $.session.messages()
   const { context } = await $.session.usage({ breakdown: 'summary' })
@@ -238,7 +243,7 @@ export async function handoffCommand($: EngineInterface, e: CommandRunInput): Pr
     transcript: (await $.session.info()).transcriptPath,
     tokens: context.tokens ?? context.breakdown?.totalTokens ?? 0,
     goal: goal?.status === 'active' ? goal.objective : undefined,
-    phases: (await $.state.get({ plugin: 'oh-my-claude', key: 'todos' })).value ?? [],
+    phases: off.includes('todo') ? [] : phases,
     runs: await openRuns($),
     // The plugin has not seen a request from before it was installed.
     request: kept?.request ?? messages.findLast(isTyped)?.text,

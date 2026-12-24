@@ -18,6 +18,7 @@ function notes(on: On, settings = '{}') {
   const seen: string[] = []
   mock.env(on, { HOME: '/home/me' })
   on('session.root', () => ({ value: '/w' }))
+  on('fs.stat', () => ({ deny: 'failed: ENOENT' }))
   on('fs.read', ($, e) => (e.path === '/w/.oh-my-claude/settings.jsonc' ? { value: settings } : { deny: 'ENOENT' }))
   on('classic.PostModelSwitch', () => ({}))
   on('prompt.submit', ($, e) => {

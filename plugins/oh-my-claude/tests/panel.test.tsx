@@ -242,6 +242,7 @@ function engine(on: On, settings: string, refusal?: string) {
     value: { startedAt: NOW - 12_000, context: { window: 200_000 }, rateLimits: [], cost: { usd: 0 } },
   }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('fs.stat', () => ({ deny: 'failed: ENOENT' }))
   on('fs.read', (_, e) =>
     e.path === '/Users/me/demo/.oh-my-claude/settings.jsonc' ? { value: file.settings } : { deny: 'missing' },
   )

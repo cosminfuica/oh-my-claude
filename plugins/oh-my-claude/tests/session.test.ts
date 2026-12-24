@@ -71,6 +71,7 @@ function engine(on: On, { store = {}, settings = '{}', files = {}, git = () => '
     const text = all[String(e.path)] ?? (String(e.path).endsWith('/skills/give-me-tips/tips.json') ? TIPS : undefined)
     return text === undefined ? { deny: 'missing' } : { value: text }
   })
+  on('fs.stat', () => ({ deny: 'failed: ENOENT' }))
   on('fs.exists', (_, e) => ({ value: all[String(e.path)] !== undefined }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('process.run', (_, e) => ({

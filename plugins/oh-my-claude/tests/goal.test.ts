@@ -633,6 +633,22 @@ for (const source of ['resume', 'fork'] as const)
     expect(w.asked).toEqual(['Resume paused goal?\nGoal: x'])
   })
 
+test('a forked session asks for a paused goal too, and /branch goes on without a question', async ($, on) => {
+  const w = goalWorld(on)
+  await call($, 'create_goal', { objective: 'x' })
+  await type($, 'goal', 'pause')
+  const forked = $.classic.SessionStart({ source: 'fork' })
+  await $.session.start(STARTED)
+  await forked
+  await w.clock.advance(1000)
+  expect(w.asked).toEqual(['Resume paused goal?\nGoal: x'])
+  await type($, 'goal', 'resume')
+  await $.classic.SessionStart({ source: 'fork' })
+  await w.clock.advance(1000)
+  expect(w.asked).toHaveLength(1)
+  expect((await goal($)).status).toBe('active')
+})
+
 test('a person who comes back with a prompt is not asked', async ($, on) => {
   const w = goalWorld(on)
   await call($, 'create_goal', { objective: 'x' })
@@ -660,6 +676,14 @@ test('/stop-continuation pauses the goal, and only a run command or /goal resume
   await type($, 'goal', 'resume')
   await w.clock.advance(300)
   expect(w.prompts.at(-1)?.text).toBe('Continue working toward the active goal.')
+})
+
+test('/stop-continuation says nothing of a goal whose part is switched off', async ($, on) => {
+  const w = goalWorld(on)
+  await call($, 'create_goal', { objective: 'x' })
+  w.disk.set('/w/.oh-my-claude/settings.jsonc', { text: '{"disabled_components":["goal"]}', at: 0 })
+  await say($, w, 'hello')
+  expect(await type($, 'stop-continuation')).toMatch(/this session\. Run \/ulw-execute or \/ulw-loop to switch/)
 })
 
 test('times read as omo writes them', () => {

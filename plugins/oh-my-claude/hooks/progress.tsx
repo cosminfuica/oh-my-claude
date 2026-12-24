@@ -34,7 +34,7 @@ export function listRows(phases: readonly TodoPhase[], isWorking: boolean, room 
     return { text: `${MARKS[shown]} ${task}`, status: shown }
   }
   if (phase.tasks.length <= room) return [...titles, ...phase.tasks.map(row)]
-  if (room < 3) return [title, row(current)]
+  if (room < 3) return room < 0 ? [row(current)] : [title, row(current)]
   const at = phase.tasks.indexOf(current)
   const earlier = Math.max(0, at - (room < TASK_ROWS ? 0 : RECENT))
   const recent = phase.tasks.slice(earlier, at + 1)
@@ -98,7 +98,7 @@ export async function renderProgress(
     waitsFor && `waiting: ${waitsFor}`,
     wake === 'lanes' && `Goal wake: lanes${isActive ? ` (${lanes === 0 ? 'no lanes' : `${lanes} waiting`})` : ''}`,
   ].filter(Boolean)
-  const room = Math.min(TASK_ROWS, Math.max(1, e.props.maxRows - (signs.length > 0 ? 3 : 2)))
+  const room = Math.min(TASK_ROWS, e.props.maxRows - (signs.length > 0 ? 3 : 2))
   // A shell may run without end, such as a server, so it alone does not keep the list active.
   const isLive = isWorking || live.some((kind) => kind !== 'shell')
   const rows = isInPanel && side_panel.sections.todo ? [] : listRows(phases, isLive, room)

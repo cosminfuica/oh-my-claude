@@ -88,14 +88,18 @@ test('settings that cannot be read are reported, and no evidence goes then', asy
   expect(w.read(old)).toBe('x')
 })
 
-test('settings behind a link that leads nowhere are not taken for missing', async ($, on) => {
-  on('fs.stat', { path: '/w/.oh-my-claude/settings.jsonc' }, () => ({
-    value: { kind: 'other', size: 0, mtimeMs: 0, isLink: true },
-  }))
-  const w = world(on)
-  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
-  expect(w.logs[0]).toMatch(/^configuration diagnostics: \/w\/\.oh-my-claude\/settings\.jsonc: .*ENOENT/)
-})
+const NOWHERE = { value: { kind: 'other', size: 0, mtimeMs: 0, isLink: true } } as const
+for (const [what, path, answer] of [
+  ['a link that leads nowhere', '/w/.oh-my-claude/settings.jsonc', NOWHERE],
+  ['a folder link that leads nowhere', '/w/.oh-my-claude', NOWHERE],
+  ['a folder that nobody may open', '/w/.oh-my-claude/settings.jsonc', { deny: 'failed: EACCES: permission denied' }],
+] as const)
+  test(`settings behind ${what} are not taken for missing`, async ($, on) => {
+    on('fs.stat', { path }, () => answer)
+    const w = world(on)
+    await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+    expect(w.logs[0]).toMatch(/^configuration diagnostics: \/w\/\.oh-my-claude\/settings\.jsonc: .*ENOENT/)
+  })
 
 for (const [near, far, planned] of [
   ['{}', OFF, false],

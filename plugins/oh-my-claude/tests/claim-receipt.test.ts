@@ -152,6 +152,7 @@ function session(on: On, nudge: boolean) {
     if (e.text.includes('claim-receipt')) seen.shown.push(e.text)
     return { value: undefined }
   })
+  on('fs.stat', () => ({ deny: 'failed: ENOENT' }))
   on('fs.read', ($, e) => {
     if (e.path === '/w/.oh-my-claude/settings.jsonc') return { value: `{"claim_receipt":{"nudge":${nudge}}}` }
     return e.path.endsWith('.jsonl') && seen.file !== '' ? { value: seen.file } : { deny: 'ENOENT' }

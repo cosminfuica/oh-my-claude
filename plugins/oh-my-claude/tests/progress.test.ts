@@ -33,7 +33,11 @@ describe('the list above the prompt', () => {
     const inRoom = (room: number) => listRows(phases, true, room).map(({ text }) => text).slice(2)
     expect(inRoom(5)).toEqual(['... (2 earlier tasks)', '[•] T3', '[ ] T4', '[ ] T5', '[ ] T6'])
     expect(inRoom(4)).toEqual(['... (2 earlier tasks)', '[•] T3', '[ ] T4', '... (2 later tasks)'])
-    expect(listRows(phases, true, 2).map(({ text }) => text)).toEqual(['Todo', '[•] T3'])
+    expect([2, 0, -1].map((room) => listRows(phases, true, room).map(({ text }) => text))).toEqual([
+      ['Todo', '[•] T3'],
+      ['Todo', '[•] T3'],
+      ['[•] T3'],
+    ])
   })
 
   test('says how the goal stands until it is reached', () => {

@@ -14,6 +14,7 @@ function session(on: On, { settings = '{}', files = [] as string[], output = '' 
       return { value: '---\nname: ultrawork\n---\n\nDIRECTIVE ${CLAUDE_SESSION_ID}\n' }
     return e.path === '/w/.oh-my-claude/settings.jsonc' ? { value: settings } : { deny: 'ENOENT' }
   })
+  on('fs.stat', () => ({ deny: 'failed: ENOENT' }))
   on('fs.exists', (_$, e) => ({ value: files.includes(e.path) }))
   on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
   on('tool.call', (_$, e) =>
