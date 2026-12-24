@@ -205,7 +205,7 @@ You execute this in **7 phases**. The workflow does Phases 1 to 5 in one call. B
 
 1. Say "HYPERPLAN MODE ENABLED!" exactly once.
 2. Restate the user's planning request in 1 sentence so all members start with the same scope.
-3. Create your todo list for the 7 phases (the Phase 6 planner handoff is mandatory — include it explicitly).
+3. Create your todo list for the 7 phases (the Phase 6 planner handoff is mandatory — include it explicitly). Add no task for building: the result is a plan file, also when the request says "add" or "fix".
 
 ### Phase 1: Start the debate
 
@@ -377,7 +377,7 @@ Agent({
   prompt: `First invoke the Skill tool with \`oh-my-claude:ulw-plan\`.
 
 TASK: Produce an EXECUTABLE work plan from the hyperplan insight bundle below. This is an executable assignment, not a context handoff.
-DELIVERABLE: the executable plan, returned as your final response so the lead can present it directly; or, when the bundle's Open Questions block it, the clarifying questions instead.
+DELIVERABLE: the executable plan, written to .oh-my-claude/plans/<slug>.md with the skill's script and returned as your final response so the lead can present it directly; or, when the bundle's Open Questions block it, the clarifying questions instead. This assignment is the okay to write the plan file, and nothing more.
 SCOPE: the insight bundle below is your input. It survived an adversarial cross-critique debate (skeptic/validator/architect/creative, plus researcher when the roster had it). Every claim here was either uncontested OR defended/refined under attack — conceded findings were already filtered out. You do NOT need to re-explore the codebase or re-derive the constraints — they are already battle-tested. Your value is plan structure, sequencing, dependency analysis, parallelization opportunities, and explicit verification criteria per task.
 VERIFY: check the plan against every hard rule below before returning it.
 STOP WHEN: the plan satisfies every hard rule below, or you have returned the clarifying questions.
@@ -410,6 +410,7 @@ After the planner's output has been presented to the user:
 
 1. Make sure that no member is left running. A finished workflow run leaves none. After a debate by hand, stop each member that still runs with `TaskStop`.
 2. Confirm cleanup to the user with one line: "Hyperplan team disbanded."
+3. Name the plan file and say that `/ulw-execute <slug>` carries it out. Then stop. Start the work yourself only when the request asks for that too, for example "then build it".
 
 If a member cannot be stopped, say which one and tell the user to stop it in `/tasks`.
 
