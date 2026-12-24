@@ -285,6 +285,25 @@ describe('background runs', () => {
     ])
   })
 
+  test('a step count of 0 starts none, and after three failures the next try comes six hours later', async ($, on) => {
+    const world = memoryWorld(on, settings({ reflection: { enabled: true, step_count: 0 } }))
+    world.transcript = `${ROW}\n${line('assistant', 'Done.')}\n`
+    await endTurn($, world)
+    expect(world.spawned.length).toBe(0)
+    world.disk.set('/w/.oh-my-claude/settings.jsonc', JSON.stringify({ memory: { reflection: { enabled: true, step_count: 1 } } }))
+    await say($, world, 'hi')
+    for (const run of [1, 2, 3]) {
+      await endTurn($, world)
+      await endTurn($, world, { agentId: `agent-${run}`, reason: 'error' })
+    }
+    expect(world.logs.at(-1)).toMatch(/paused · 3 failures in a row · .*\. Run \/reflect to retry now\.$/)
+    await endTurn($, world)
+    expect(world.spawned.length).toBe(3)
+    await world.clock.advance(6 * 3_600_000)
+    await endTurn($, world)
+    expect(world.spawned.length).toBe(4)
+  })
+
   test('a dream waits until the session was idle, and a prompt starts the wait again', async ($, on) => {
     const world = memoryWorld(on, {
       ...settings({ dream: { enabled: true } }),

@@ -94,6 +94,19 @@ describe('rule files', () => {
     expect(contexts[2]).toBe(contexts[0])
   })
 
+  test('.mdc files in the rule folders of Claude Code count, and the .md files there are left to it', async ($, on) => {
+    const { contexts } = world(on, {
+      '/w/.claude/rules/a.mdc': `${ALWAYS}Mine.`,
+      '/w/.claude/rules/b.md': `${ALWAYS}Native.`,
+      '/home/me/.claude/rules/c.mdc': `${ALWAYS}My own.`,
+      '/home/me/.claude/rules/d.md': `${ALWAYS}Native.`,
+    })
+    await $.prompt.submit(PROMPT)
+    expect(contexts[0]).toMatch(/Mine\.[\s\S]*My own\./)
+    expect(contexts[0]).not.toContain('Native.')
+    expect((await $.command.run({ ...COMMAND, args: '' })).text).not.toMatch(/b\.md|d\.md/)
+  })
+
   test('a rule with globs comes with the first matching file, also when two calls run at once', async ($, on) => {
     const { contexts, keep } = world(on, {
       '/w/.cursor/rules/ts.mdc': `${TS}Types.`,

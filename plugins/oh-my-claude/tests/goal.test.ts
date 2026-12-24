@@ -254,6 +254,32 @@ describe('the guards', () => {
   })
 })
 
+/** The person says no to a Write, as Claude Code tells the model: with words it goes on with those. */
+const NO = `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).`
+const NO_WORDS = `${NO} STOP what you are doing and wait for the user to tell you how to proceed.`
+const refusing = (on: On, text: string) =>
+  on('tool.call', { tool: 'Write' }, () => ({ result: text, text, isError: true }) as never)
+const write = ($: Engine, more: object = {}) => $.tool.call({ tool: 'Write', file_path: '/w/a', content: 'x', ...more })
+
+test('a goal goes on after a no with words', async ($, on) => {
+  const w = goalWorld(on)
+  refusing(on, `${NO} To tell you how to proceed, the user said:\nuse b.ts`)
+  await call($, 'create_goal', { objective: 'x' })
+  await write($)
+  expect(await end($, w)).toBeDefined()
+})
+
+test('a goal goes on after a no to an agent, and after one that the model could answer', async ($, on) => {
+  const w = goalWorld(on)
+  refusing(on, NO_WORDS)
+  await call($, 'create_goal', { objective: 'x' })
+  await write($, { agentId: 'agent-1' })
+  expect(await end($, w, 'One.')).toBeDefined()
+  await write($)
+  await request($)
+  expect(await end($, w, 'Two.')).toBeDefined()
+})
+
 describe('what stops a goal, and what wakes it', () => {
   const table: [string, ($: Engine, w: ReturnType<typeof goalWorld>) => Promise<unknown>, string, string][] = [
     [
@@ -267,12 +293,22 @@ describe('what stops a goal, and what wakes it', () => {
     ],
     ['/goal pause', ($) => type($, 'goal', 'pause'), 'paused', 'paused'],
     ['Esc', ($, w) => end($, w, '', { reason: 'aborted', isAborted: true }), 'paused', 'active'],
+    [
+      'a no to a tool call',
+      async ($, w) => {
+        await write($)
+        expect(await end($, w, '')).toBe(undefined)
+      },
+      'paused',
+      'active',
+    ],
     ['a refusal of the provider', ($, w) => end($, w, '', { reason: 'refusal' }), 'blocked', 'blocked'],
     ['a rejected login', ($, w) => fail($, w, 'authentication_failed'), 'blocked', 'active'],
   ]
   for (const [name, stop, before, after] of table)
     test(name, async ($, on) => {
       const w = goalWorld(on)
+      refusing(on, NO_WORDS)
       await call($, 'create_goal', { objective: 'x' })
       await stop($, w)
       expect((await goal($)).status).toBe(before)
@@ -633,7 +669,7 @@ for (const source of ['resume', 'fork'] as const)
     expect(w.asked).toEqual(['Resume paused goal?\nGoal: x'])
   })
 
-test('a forked session asks for a paused goal too, and /branch goes on without a question', async ($, on) => {
+test('a forked session leaves a paused goal alone, and /branch goes on without a question', async ($, on) => {
   const w = goalWorld(on)
   await call($, 'create_goal', { objective: 'x' })
   await type($, 'goal', 'pause')
@@ -641,11 +677,10 @@ test('a forked session asks for a paused goal too, and /branch goes on without a
   await $.session.start(STARTED)
   await forked
   await w.clock.advance(1000)
-  expect(w.asked).toEqual(['Resume paused goal?\nGoal: x'])
   await type($, 'goal', 'resume')
   await $.classic.SessionStart({ source: 'fork' })
   await w.clock.advance(1000)
-  expect(w.asked).toHaveLength(1)
+  expect(w.asked).toEqual([])
   expect((await goal($)).status).toBe('active')
 })
 

@@ -20,6 +20,12 @@ export const RUNGS: Record<string, readonly Rung[]> = {
   'qa-executor': SONNET,
   'gate-reviewer': OPUS,
 }
+/** The categories a reviewer runs on in omo. A model that the person sets for one of them moves the reviewer too. */
+export const LANES: Record<string, readonly string[]> = {
+  'code-reviewer': ['unspecified-high'],
+  'gate-reviewer': ['deep', 'unspecified-high'],
+  'qa-executor': ['deep', 'unspecified-low'],
+}
 /** The agents that are lanes of work. The others have one fixed job. */
 export const CATEGORIES = new Set([
   'architect',

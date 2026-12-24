@@ -571,9 +571,8 @@ export function goalResuming(): void {
 
 export function goalResumed($: EngineInterface, e: ClassicEventOf['classic.SessionStart']): void {
   isResuming = false
-  // A forked session that starts in a process of its own is a resumed one. After `/branch` the running one goes on.
-  const isBack = e.source === 'resume' || (e.source === 'fork' && (!hasStarted || cause === 'loaded'))
-  cause = isBack ? 'resumed' : undefined
+  // A forked session goes on with the goal of the first one, so what `goalStarted` noted stands.
+  if (e.source !== 'fork') cause = e.source === 'resume' ? 'resumed' : undefined
   askSoon($)
 }
 

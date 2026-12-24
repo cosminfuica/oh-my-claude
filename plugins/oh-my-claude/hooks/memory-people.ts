@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 import type { Config } from './config'
-import { rungsOf } from './delegation'
+import { modelFor } from './delegation'
 import { changedNotes, hasHistory } from './memory-history'
 import { redact } from './memory-secrets'
 import { frontmatterValue } from './memory-store'
@@ -190,8 +190,8 @@ const PERSONA = [
 
 /** Without evidence no model is asked. */
 async function askAbout($: EngineInterface, config: Config, person: Person, question: string): Promise<string> {
-  const [model] = rungsOf('quick', config)[0] ?? []
-  if (model === undefined) return 'exclude_models in settings.jsonc leaves no model that could answer'
+  const model = await modelFor($, 'quick', config)
+  if (model === undefined) return 'your settings leave no model that could answer'
   const hits = new Map<string, string>()
   for (const name of [person.name, ...person.aliases]) {
     if (hits.size >= 10) break

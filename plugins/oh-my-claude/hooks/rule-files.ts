@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { configHome } from './config'
 import { matchesGlob } from './globs'
-import { readText, sha256, STATE_DIR } from './shared'
+import { claudeFolder, readText, sha256, STATE_DIR } from './shared'
 
 type RuleText = {
   /** Applies to all work, not only to files that fit `globs`. */
@@ -26,7 +26,7 @@ export type Rule = RuleText & {
 type RuleFile = { path: string; stamp: string; problem?: string }
 
 /** What Claude Code does not read itself, the most important first. */
-const RULE_FOLDERS = [`${STATE_DIR}/rules`, '.cursor/rules', '.github/instructions']
+const RULE_FOLDERS = [`${STATE_DIR}/rules`, '.claude/rules', '.cursor/rules', '.github/instructions']
 const ALWAYS_FILES = ['.github/copilot-instructions.md', 'AGENTS.override.md']
 const SKIPPED_FOLDERS = ['node_modules', '.git', 'dist', 'build', '.turbo', '.next', 'coverage']
 /** Bounds for a project that comes from a stranger. */
@@ -42,7 +42,7 @@ const isInside = (path: string, folder: string): boolean => path === folder || p
 
 const isRuleName = (name: string): boolean => /\.mdc?$/.test(name)
 
-const loadsNatively = (path: string): boolean => /\/\.claude\/rules\/|\/CLAUDE(?:\.local)?\.md$/.test(path)
+const loadsNatively = (path: string): boolean => /\/\.claude\/rules\/.*\.md$|\/CLAUDE(?:\.local)?\.md$/.test(path)
 
 export const folderOf = (path: string): string => path.slice(0, path.lastIndexOf('/'))
 
@@ -125,11 +125,14 @@ export async function findRules($: EngineInterface, folder: string, root: string
     [...RULE_FOLDERS, ...ALWAYS_FILES].map((source) => ({ source, at: `${scope}/${source}`, scope })),
   )
   places.push({ source: '~/.claude/oh-my-claude/rules', at: `${await configHome($)}/rules` })
+  places.push({ source: '~/.claude/rules', at: `${await claudeFolder($)}/rules` })
   const found = await Promise.all(
     places.map(async ({ source, at, scope }) => {
       const files = await ruleFilesAt($, at, scope && root, new Set())
+      // Claude Code reads its own rule folders, but only the files that end in `.md`.
+      const rest = source.endsWith('.claude/rules') ? files.filter(({ path }) => path.endsWith('.mdc')) : files
       return Promise.all(
-        files.map(async ({ path, stamp, problem }): Promise<Rule> => {
+        rest.map(async ({ path, stamp, problem }): Promise<Rule> => {
           const place = { path, name: scope && root ? relativeTo(root, path) : path, source, ...(scope && { scope }) }
           const none = { isAlways: false, globs: [], body: '', key: '' }
           if (problem) return { ...place, ...none, problem }

@@ -11,6 +11,7 @@ export function project(on: On, files: Record<string, string> = {}) {
     disk,
     calls: [] as (readonly string[])[],
     messages: [] as ApiMessage[],
+    logs: [] as string[],
     run: (_argv: readonly string[], _stdin: string): string | Partial<typeof DONE> | { deny: string } => '',
     /** Writes the project's settings and has them read, as at the next prompt. */
     settings: async ($: Engine, settings: object) => {
@@ -19,14 +20,20 @@ export function project(on: On, files: Record<string, string> = {}) {
     },
   }
   mock.env(on, { HOME: '/home/me' })
+  on('ui.log', (_, e) => {
+    world.logs.push(e.text)
+    return { value: undefined }
+  })
   on('session.root', () => ({ value: '/w' }))
   on('session.messages', () => ({ value: world.messages }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('fs.read', (_, e) => (disk.has(e.path) ? { value: disk.get(e.path)! } : { deny: 'ENOENT' }))
   on('fs.exists', (_, e) => ({ value: disk.has(e.path) }))
-  on('fs.stat', (_, e) => ({
-    value: { kind: 'file', size: disk.get(e.path)?.length ?? 0, mtimeMs: 0, isLink: false },
-  }))
+  on('fs.stat', (_, e) =>
+    disk.has(e.path)
+      ? { value: { kind: 'file', size: disk.get(e.path)!.length, mtimeMs: 0, isLink: false } }
+      : { deny: 'failed: ENOENT' },
+  )
   on('fs.list', (_, e) => {
     const below = [...disk.keys()].filter((path) => path.startsWith(`${e.path}/`))
     const names = new Set(below.map((path) => path.slice(e.path.length + 1).split('/')[0]!))

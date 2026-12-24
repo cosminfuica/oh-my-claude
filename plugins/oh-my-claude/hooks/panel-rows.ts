@@ -252,10 +252,11 @@ export function fileRows(files: readonly PanelFile[] | null | undefined): Row[] 
 
 export function memoryRows(memory: MemoryActivity | undefined, project: string, now: number): Row[] {
   if (memory === undefined) return []
-  const { wakes, lastWakeAt, waiting, surfaced } = memory
+  const { wakes, lastWakeAt, hasFailed, waiting, surfaced } = memory
   const rows = [heading('MEMORY', project)]
   const last = lastWakeAt === undefined ? 'never' : `${duration(now - lastWakeAt)} ago`
-  if (wakes > 0) rows.push(field('kibitz', `${wakes} wakes · ${last}`, MUTED))
+  if (wakes > 0)
+    rows.push(field('kibitz', `${wakes} wakes · ${hasFailed ? 'failed ' : ''}${last}`, hasFailed ? 'warning' : MUTED))
   const recall = joined(waiting > 0 && `${waiting} waiting`, surfaced > 0 && `${surfaced} surfaced`)
   if (recall !== '') rows.push(field('recall', recall, MUTED))
   return rows

@@ -134,6 +134,7 @@ import {
   dropTurn,
   isPlanMode,
   isStopped,
+  noteAnswer,
   noteAsk,
   noteBackgroundWork,
   noteTurnEnd,
@@ -188,6 +189,8 @@ export const register: Register = (on) => {
     const { config, problems } = loaded
     reported = ''
     reportProblems($, loaded)
+    if (config.disabled_components.includes('kill-guard'))
+      $.ui.log('kill guard off: agent commands may signal any process')
     for (const [name, tools] of [
       ['todo', TODO_TOOLS],
       ['goal', GOAL_TOOLS],
@@ -326,6 +329,7 @@ export const register: Register = (on) => {
     await part($, loaded, 'side-panel', () => panelBeforeTool($, e))
     if (e.tool === 'AskUserQuestion' && e.agentId === undefined) noteAsk()
     const ran = await awaitCall(e, next(e))
+    noteAnswer(e, ran.text)
     const answer = (await part($, loaded, 'output-secrets', async () => redactAnswer(e, ran, config))) ?? ran
     if (answer.deny !== undefined) return withNote(answer, repeat?.note)
     if (await noteStarted($, e, answer)) await part($, loaded, 'background-age', () => planReports($))
@@ -463,10 +467,10 @@ export const register: Register = (on) => {
     return block === undefined ? answer : { ...answer, block }
   })
 
-  on('turn.complete', async ($, e, next) => {
+  on('turn.complete', async ($, ended, next) => {
     const before = timesInterrupted()
-    const hasAsked = noteTurnEnd(e)
-    const done = await next(e)
+    const { end: e, asked } = noteTurnEnd(ended)
+    const done = await next(ended)
     const loaded = await settings($)
     const { config } = loaded
     await part($, loaded, 'claim-receipt', () => receiptsTurnEnd($, e, config))
@@ -475,7 +479,7 @@ export const register: Register = (on) => {
     await part($, loaded, 'onboarding', () => onboardingTurnEnd($, e))
     await part($, loaded, 'side-panel', () => panelTurnEnd($, e, config))
     await part($, loaded, 'handoff', () => handoffTurnEnd($, e, config))
-    await part($, loaded, 'ask-user', () => askTurnEnd($, e))
+    await part($, loaded, 'ask-user', () => askTurnEnd($, ended))
     await part($, loaded, 'tps', () => tpsTurnEnd($, e))
     // One continuation at most: a plan or loop outranks a goal, and a goal outranks open todos. Any of them
     // brings the language server's findings along, so those are asked for only when none goes on. A reminder for a
@@ -483,11 +487,11 @@ export const register: Register = (on) => {
     const reminder = await part($, loaded, 'stream-rules', () => streamRulesTurnEnd($, e))
     if (reminder === 'stop') return done
     const turn =
-      (await part($, loaded, 'loop-guard', async () => loopGuardTurnEnd(e))) ??
+      (await part($, loaded, 'loop-guard', async () => loopGuardTurnEnd(ended))) ??
       reminder ??
       (await part($, loaded, 'continuation', () => continuationTurnEnd($, e))) ??
       (await part($, loaded, 'goal', () => goalTurnEnd($, e))) ??
-      (hasAsked ? undefined : await part($, loaded, 'todo', () => todoTurnEnd($, e, config))) ??
+      (asked ? undefined : await part($, loaded, 'todo', () => todoTurnEnd($, e, config))) ??
       (await part($, loaded, 'lsp', () => diagnosticsTurnEnd($, e)))
     // The person may write or stop it while the language server is asked. Not awaited: it settles only once the next
     // turn has started.

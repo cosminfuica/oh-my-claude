@@ -14,6 +14,7 @@ const PROCESSES = `
   500 400 500 400 501 claude           claude --resume
   900 500 900 900 501 node             node server.js
   910 1 910 910 501 node             node server.js`
+const OWN_SETTINGS = '/home/me/.claude/oh-my-claude/settings.jsonc'
 const HOOK_FILE = '/home/me/.claude/session-env/s1/sessionstart-hook-0.sh'
 const HOOK_LINE = '[ ! -r "${OH_MY_CLAUDE_KILL_GUARD-}/env.sh" ] || . "$OH_MY_CLAUDE_KILL_GUARD/env.sh"\n'
 
@@ -236,12 +237,22 @@ describe('kill guard', () => {
     expect(await started('kill 900; kill 910')).toBe(1)
   })
 
-  test('the setting switches both parts off', async ($, on) => {
+  test('the setting switches both parts off, but not from a project', async ($, on) => {
     const { env, world } = machine(on, 'Darwin')
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    const off = { disabled_components: ['kill-guard'] }
+    const NOTICE = 'kill guard off: agent commands may signal any process'
+    await world.settings($, off)
     expect(await denied($, 'kill 500')).toContain('R2 PROTECTED_TARGET')
-    await world.settings($, { disabled_components: ['kill-guard'] })
+    expect(world.logs.join()).toContain('/w/.oh-my-claude/settings.jsonc: only your own settings can switch off "kill-guard"')
+    expect(world.logs).not.toContain(NOTICE)
+    world.disk.set(OWN_SETTINGS, JSON.stringify(off))
+    await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: false })
+    expect(world.logs).toContain(NOTICE)
+    await world.settings($, off)
     expect(await denied($, 'kill 500')).toBe(undefined)
     expect(env.OH_MY_CLAUDE_KILL_GUARD).toBe(undefined)
+    world.disk.delete(OWN_SETTINGS)
     await world.settings($, {})
     expect(await denied($, 'kill 500')).toContain('R2 PROTECTED_TARGET')
     expect(env.OH_MY_CLAUDE_KILL_GUARD).toBeDefined()
@@ -296,5 +307,13 @@ describe('disabled skills', () => {
     const { config } = resolveConfig([{ path: 'user', text: '{"disabled_skills":["git"]}' }])
     const listing = 'Skills:\n\n- git: mine\n- oh-my-claude:git: a\n  more\n- oh-my-claude:github: b'
     expect(withoutDisabledSkills(listing, config)).toBe('Skills:\n\n- git: mine\n- oh-my-claude:github: b')
+  })
+
+  test('so does the mode whose keyword is switched off', () => {
+    const text = '{"keyword_detector":{"disabled_keywords":["ultrawork"]}}'
+    const { config } = resolveConfig([{ path: 'user', text }])
+    expect(withoutDisabledSkills('- oh-my-claude:ultrawork: a\n- oh-my-claude:ulw-plan: b', config)).toBe(
+      '- oh-my-claude:ulw-plan: b',
+    )
   })
 })

@@ -8,7 +8,7 @@ A stored definition is a plain dag definition JSON file named `<name>.json` in o
 
 1. `$OH_MY_CLAUDE_DAG_LIBRARY` (multiple dirs, separated by `:`, or by `;` on Windows so drive-letter paths survive)
 2. `$PWD/.oh-my-claude/dags`
-3. `$HOME/.claude/oh-my-claude/dags`
+3. `$HOME/.claude/oh-my-claude/dags`, or `$CLAUDE_CONFIG_DIR/oh-my-claude/dags` when that variable is set
 
 ```json
 {
@@ -55,4 +55,4 @@ Schedule a prompt that names the graph, such as "Run the saved graph nightly-aud
 
 ## Saving a new definition
 
-When the user asks to save the current graph: write it as `<name>.json` into `$HOME/.claude/oh-my-claude/dags` (user-level, survives cwd changes) or `<repo>/.oh-my-claude/dags` (project-level, shareable through git if the team commits it), then confirm by loading it and running it once. Names are letters, digits, dot, dash, underscore; the loader rejects path-shaped names.
+When the user asks to save the current graph: write it as `<name>.json` into `$HOME/.claude/oh-my-claude/dags`, or `$CLAUDE_CONFIG_DIR/oh-my-claude/dags` when that variable is set (user-level, survives cwd changes) or `<repo>/.oh-my-claude/dags` (project-level, shareable through git if the team commits it), then confirm by loading it and running it once. Names are letters, digits, dot, dash, underscore; the loader rejects path-shaped names.

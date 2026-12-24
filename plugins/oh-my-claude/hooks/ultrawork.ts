@@ -13,6 +13,10 @@ const KEYWORD = wordPattern('(?:ultrawork|ulw)')
 const REMINDER =
   '<omo-ultrawork-reminder>ultrawork mode is already armed for this session - the ultrawork directive above remains binding; re-read it and continue. If the directive is no longer in your context, invoke the oh-my-claude:ultrawork skill.</omo-ultrawork-reminder>'
 
+/** `ulw plan ...` asks for a plan. Without this a small model takes it for ultrawork alone and changes the code. */
+const NAMES_SKILL =
+  ' The same prompt also names another ulw skill, see the pointers after this text. When the user asks for it, invoke it before anything else: its steps, its deliverable and its end replace those of ultrawork mode. `ulw plan` asks for a plan file and for no other change.'
+
 const FANOUT_REMINDER = `ultrawork mode is active and this session just started its todo list. Before working any todo:
 1. SIZE the work: weigh the todo count, each task's scope, and the total effort.
 2. COMPUTE the fan-out decision: delegate to parallel subagents only when the parallelism gain beats spawn and coordination overhead - independent parts with disjoint write scopes fan out, interdependent or trivial parts do not.
@@ -32,10 +36,10 @@ export async function ultraworkPrompt($: EngineInterface, e: PromptSubmitInput, 
   const prefix = command === undefined ? '' : `/skill:${command}`
   const visible = stripQuotedRegions(command === undefined ? e.text : `${prefix} ${e.command?.args ?? ''}`)
   const loop = { root: $.plugin.root, sessionId: await $.session.id() }
-  return [
-    ...(await arm($, e.text, command, visible.slice(prefix.length), config)),
-    ...skillPointers(visible, command, config.disabled_skills, loop),
-  ]
+  const pointers = skillPointers(visible, command, config.disabled_skills, loop)
+  // mass-ulw has no end of its own: it only says how ultrawork hands out the work.
+  const more = pointers.some((text) => text.startsWith('<omo-ulw-')) ? NAMES_SKILL : ''
+  return [...(await arm($, e.text, command, visible.slice(prefix.length), config, more)), ...pointers]
 }
 
 /** `request` is what may ask for the mode: the prompt, or the arguments of a bundled skill's command. */
@@ -45,6 +49,7 @@ async function arm(
   command: string | undefined,
   request: string,
   config: Config,
+  more: string,
 ): Promise<string[]> {
   const isOff = config.keyword_detector.disabled_keywords.includes('ultrawork')
   const keyword = isOff ? undefined : KEYWORD.exec(request)?.[0]
@@ -53,8 +58,8 @@ async function arm(
   await $.state.set(ARMED, true, { lasts: 'transcript' })
   // The prompt brings the directive itself: by the skill's own command, or as a pasted copy.
   if (command === 'ultrawork' || (text.includes('<ultrawork-mode>') && text.includes('</ultrawork-mode>'))) return []
-  if (isArmed) return [REMINDER]
-  const lead = `The user typed \`${keyword}\`, the keyword that turns on ultrawork mode. The text below is the ultrawork skill, loaded for you because of that keyword. The user wants all of it followed from this reply on: the banner, then every bootstrap section (notepad, goal, todos) before the first edit.`
+  if (isArmed) return [REMINDER + more]
+  const lead = `The user typed \`${keyword}\`, the keyword that turns on ultrawork mode. The text below is the ultrawork skill, loaded for you because of that keyword. The user wants all of it followed from this reply on: the banner, then every bootstrap section (notepad, goal, todos) before the first edit.${more}`
   return [`${lead}\n\n${await skillText($, `${$.plugin.root}/skills/ultrawork`)}`]
 }
 

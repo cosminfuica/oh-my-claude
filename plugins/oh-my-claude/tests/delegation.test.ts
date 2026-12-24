@@ -497,6 +497,35 @@ describe('models and settings', () => {
     expect(probed).toEqual(['fable'])
   })
 
+  test("a model of the person's settings is asked for first, and one that fails gives way with a word", async ($, on) => {
+    const wrong = 'anthropic/claude-haiku-5-5'
+    const { launched, probed, logged } = session(on, {
+      refused: { [wrong]: { error: 'model_not_found', status: 404 } },
+      settings: { categories: { quick: { model: wrong }, deep: { model: 'claude-opus-5-5' }, 'unspecified-low': { model: 'opus' } } },
+    })
+    for (const name of ['quick', 'quick', 'deep', 'unspecified-low']) await $.agent.spawn(spawn(name))
+    expect(launched.map((one) => one.model)).toEqual(['haiku', 'haiku', 'claude-opus-5-5', 'opus'])
+    expect(probed).toEqual([wrong, 'claude-opus-5-5'])
+    expect(logged.filter((line) => line.includes(wrong))).toHaveLength(1)
+  })
+
+  test('a reviewer takes model and effort of its category, and its own setting comes first', async ($, on) => {
+    const { launched, registered } = session(on, {
+      settings: {
+        categories: { 'unspecified-high': { model: 'sonnet', effort: 'low' }, deep: { model: 'haiku', effort: 'low' } },
+        agents: { 'qa-executor': { model: 'opus' } },
+      },
+    })
+    await $.session.start(START)
+    expect(registered.slice(2)).toEqual([
+      expect.objectContaining({ name: 'code-reviewer', model: 'sonnet', effort: 'low' }),
+      expect.objectContaining({ name: 'qa-executor', model: 'opus', effort: 'high' }),
+      expect.objectContaining({ name: 'gate-reviewer', model: 'haiku', effort: 'high' }),
+    ])
+    for (const name of ['code-reviewer', 'gate-reviewer', 'qa-executor']) await $.agent.spawn(spawn(name))
+    expect(launched.map((one) => one.model)).toEqual(['sonnet', 'haiku', 'opus'])
+  })
+
   test('exclude_models takes the next model and refuses a pinned one', async ($, on) => {
     const settings = { exclude_models: ['claude-fable-*', 'anthropic/claude-opus-5-6', 'haiku'] }
     const { launched, registered } = session(on, { settings })
@@ -538,6 +567,9 @@ describe('models and settings', () => {
         model: 'haiku',
         effort: 'low',
       }),
+      // The reviewers that run on this category.
+      expect.objectContaining({ name: 'qa-executor', model: 'sonnet' }),
+      expect.objectContaining({ name: 'gate-reviewer', model: 'sonnet' }),
     ])
     await $.agent.spawn(spawn('deep'))
     await $.agent.spawn(spawn('deep', 'x', { model: 'opus' }))
@@ -639,6 +671,15 @@ describe('skills for an agent without the Skill tool', () => {
       /^<skill name="git">\nLook in \S+\/skills\/git\.\n<\/skill>\n\n<skill name="mine">\nLook in \/home\/me\/\.claude\/skills\/mine\.\n<\/skill>\n\nTASK: look\.$/,
     )
     expect(launched[1]?.prompt).toBe(`${ask}\n\nTASK: look.`)
+  })
+
+  test("the plugin's own names also count without backticks", async ($, on) => {
+    const { launched } = session(on, { skills: ['/skills/git', '/skills/browser'] })
+    const own = 'First invoke the Skill tool with oh-my-claude:git, then with `oh-my-claude:browser`.'
+    for (const prompt of [`${own} Look.`, 'First invoke the Skill tool with care. Look.'])
+      await $.agent.spawn(spawn('explore', prompt))
+    expect(launched[0]?.prompt).toMatch(/^<skill name="git">\n.*\n<\/skill>\n\n<skill name="browser">\n.*\n<\/skill>\n\nLook\.$/)
+    expect(launched[1]?.prompt).toBe('First invoke the Skill tool with care. Look.')
   })
 
   test('a missing or disabled one changes nothing', async ($, on) => {

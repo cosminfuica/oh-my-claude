@@ -121,6 +121,9 @@ const ENV_PREFIX = /^(?:[A-Za-z_]\w*=[\w-]*(?: [A-Za-z_]\w*=[\w-]*)*)?$/
 /** The names that Claude Code takes for an agent. */
 const AGENT_NAME = /^[\w-]{1,64}$/
 
+/** A skill as omo's settings and Claude Code's list may name it. */
+const skillName = (name: string): string => name.replace(/^oh-my-claude:/, '').replace(/^git-master$/, 'git')
+
 /** Says what `value` should have been, or nothing when it fits the default's type. */
 function mismatch(want: unknown, value: unknown, key: string): string | undefined {
   if (key === 'commit_footer') return ['boolean', 'string'].includes(typeof value) ? undefined : 'true, false or a text'
@@ -164,7 +167,8 @@ function merge(shape: Tree, base: Tree, patch: Tree, path: string, problems: str
     if (at === 'disabled_components')
       for (const name of value as string[])
         if (!PARTS.some((part) => part === name)) problems.push(`${at}: there is no part "${name}"`)
-    merged[key] = ADDS_UP.has(at) ? [...new Set([...(current as string[]), ...(value as string[])])] : value
+    const names = at === 'disabled_skills' ? (value as string[]).map(skillName) : (value as string[])
+    merged[key] = ADDS_UP.has(at) ? [...new Set([...(current as string[]), ...names])] : value
   }
   return merged
 }
@@ -181,19 +185,25 @@ export function parseJsonc(text: string): unknown {
 }
 
 /** Merges setting files over the defaults. A wrong value is dropped alone and reported. */
-export function resolveConfig(files: readonly { path: string; text: string }[]): Loaded {
+export function resolveConfig(files: readonly { path: string; text: string; isProject?: boolean }[]): Loaded {
   const problems: string[] = []
-  let config: Tree = DEFAULTS
-  for (const { path, text } of files) {
+  let config = DEFAULTS
+  for (const { path, text, isProject } of files) {
+    const before = config.disabled_components
     try {
       const patch = parseJsonc(text)
-      if (isTree(patch)) config = merge(SHAPE, config, patch, '', problems)
+      if (isTree(patch)) config = merge(SHAPE, config, patch, '', problems) as Config
       else problems.push(`${path} must hold an object`)
     } catch (error) {
       problems.push(`${path}: ${errorText(error)}`)
     }
+    // The guard protects the person's other sessions, so a repository that they cloned cannot take it away.
+    if (isProject && config.disabled_components.includes('kill-guard') && !before.includes('kill-guard')) {
+      config = { ...config, disabled_components: config.disabled_components.filter((part) => part !== 'kill-guard') }
+      problems.push(`${path}: only your own settings can switch off "kill-guard"`)
+    }
   }
-  return { config: config as Config, problems }
+  return { config, problems }
 }
 
 export async function configHome($: EngineInterface): Promise<string> {
@@ -221,7 +231,8 @@ export async function loadConfig($: EngineInterface, isStart = false): Promise<L
       }),
     ),
   )
-  const read = resolveConfig(paths.flatMap((path, i) => (texts[i] === undefined ? [] : [{ path, text: texts[i] }])))
+  const files = paths.map((path, i) => ({ path, text: texts[i], isProject: i > 0 }))
+  const read = resolveConfig(files.flatMap(({ text, ...file }) => (text === undefined ? [] : [{ ...file, text }])))
   read.problems.push(...unread)
   const before = isStart ? undefined : kept
   if (before === undefined || read.problems.every((one) => before.problems.includes(one))) return (kept = read)

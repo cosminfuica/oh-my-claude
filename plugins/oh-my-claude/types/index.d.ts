@@ -65,7 +65,13 @@ export type OpenQuestion = {
 }
 
 /** What the recall advisor did in this session, for the side panel. */
-export type MemoryActivity = { wakes: number; lastWakeAt?: number; waiting: number; surfaced: number }
+export type MemoryActivity = {
+  wakes: number
+  lastWakeAt?: number
+  hasFailed?: boolean
+  waiting: number
+  surfaced: number
+}
 
 /** The person's prompts in one session, how many came before the last saved note, and whether a compaction is new. */
 export type MemoryCounts = { prompts: number; savedAt: number; hasCompacted: boolean }

@@ -1,7 +1,7 @@
 import type { CommandSpec, EngineInterface } from 'claude-code'
 import { CATEGORIES } from './agents'
 import type { Config, Loaded } from './config'
-import { agentNames, choicesOf, excludedBy, isOwn, settingsOf } from './delegation'
+import { agentNames, choicesOf, excludedBy, isOwn, isUnsure, settingsOf } from './delegation'
 import { errorText } from './shared'
 
 export const DOCTOR_COMMANDS: readonly CommandSpec[] = [
@@ -62,8 +62,7 @@ function modelLines(name: string, config: Config): string[] {
             : `fallback ${++fallbacks}`
     if (pattern === undefined && isOpen) {
       first ??= model
-      // Only Fable is asked for before the start, because not every account has it.
-      isOpen = /fable/i.test(model)
+      isOpen = isUnsure(model, chosen)
     }
     const level = own ?? effort
     return `    ${i + 1}. ${model}${level === undefined ? '' : ` (${level})`}, ${i === 0 && chosen ? 'settings.jsonc' : 'built-in'}: ${state}`
@@ -79,7 +78,7 @@ export async function omcDoctor($: EngineInterface, { config, problems }: Loaded
       ...(problems.length === 0 ? ['PASS settings'] : problems.map((problem) => `WARN settings: ${problem}`)),
       ...(await programLines($)),
       '',
-      'The model each agent starts on. Whether your account has Fable is asked at the start of an agent.',
+      'The model each agent starts on. Whether your account has Fable, or a model that you named in full, is asked at the start of an agent.',
       `exclude_models: ${config.exclude_models.join(', ') || 'none'}`,
       '',
       'categories',

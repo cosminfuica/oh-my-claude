@@ -1,7 +1,7 @@
 import type { EngineInterface, TurnCompleteInput } from 'claude-code'
 import { type Config, configHome } from './config'
 import { MEMORY_AGENTS } from './agents'
-import { rungsOf } from './delegation'
+import { modelFor } from './delegation'
 import {
   changedFiles,
   changedNotes,
@@ -41,11 +41,13 @@ import { errorText, readText } from './shared'
 
 const TIMEOUT_MS = 15 * 60_000
 const PARKED_AFTER = 3
+const PROBE_MS = 6 * 3_600_000
 const KEEP_DAYS = 7
 
 export type RunLedger = {
   count: number
   failures: number
+  failedAt?: number
   lastFailure?: string
   lastSuccessAt?: number
   lastDreamAt?: number
@@ -81,6 +83,10 @@ export async function runLedger($: EngineInterface, folder: string): Promise<Run
   return { count: 0, failures: 0, covered: {}, ...held }
 }
 
+/** After three failures in a row nothing starts by itself, but one run every six hours tries again. */
+const isParked = ({ failures, failedAt = 0 }: RunLedger, now: number): boolean =>
+  failures >= PARKED_AFTER && now - failedAt < PROBE_MS
+
 /**
  * Starts a background agent on a copy of the memory. Answers the run's id, or why there is none.
  * The changes land in `finishRun`, and a run that fails changes nothing.
@@ -92,9 +98,8 @@ export async function startRun(
   kind: RunKind,
   request: RunRequest,
 ): Promise<{ id: string } | { problem: string }> {
-  const [model] = rungsOf('unspecified-low', config)[0] ?? []
-  if (model === undefined)
-    return { problem: `${kind} request was not started: exclude_models in settings.jsonc leaves no model for it` }
+  const model = await modelFor($, 'unspecified-low', config)
+  if (model === undefined) return { problem: `${kind} request was not started: your settings leave no model for it` }
   const startedAt = await $.clock.now()
   const late = active
   if (late !== undefined && startedAt - late.startedAt < TIMEOUT_MS)
@@ -277,11 +282,11 @@ async function settleRun($: EngineInterface, run: Run, failure: string | undefin
     return
   }
   const failures = ledger.failures + 1
-  await $.store.set(ledgerKey(run.folder), { ...ledger, failures, lastFailure: failure })
+  await $.store.set(ledgerKey(run.folder), { ...ledger, failures, failedAt: now, lastFailure: failure })
   $.ui.log(`memory: ${run.id} failed: ${failure}`, { to: 'debug' })
   if (failures === PARKED_AFTER)
     $.ui.log(
-      `⏸ Automatic memory reflection paused · ${failures} failures in a row · ${failure}. Run /reflect to retry now.`,
+      `⏸ Automatic memory reflection paused · ${failures} failures in a row · ${failure}. Run /${run.kind === 'dream' ? 'dream' : 'reflect'} to retry now.`,
     )
 }
 
@@ -417,12 +422,12 @@ export async function reflectWhenDue(
 ): Promise<boolean> {
   const { step_count, on_compaction } = config.memory.reflection
   const ledger = await runLedger($, folder)
-  if (ledger.failures >= PARKED_AFTER) return false
+  if (isParked(ledger, await $.clock.now())) return false
   const { steps, chars } = await currentTalk($, ledger.covered)
   const trigger =
     hasCompacted && on_compaction
       ? 'compaction-event'
-      : steps >= step_count
+      : step_count > 0 && steps >= step_count
         ? 'step-count'
         : chars >= MAX_CHARS.reflection
           ? 'transcript-size'
@@ -436,8 +441,9 @@ export async function reflectWhenDue(
 /** Starts a dream when enough is new and the last one is long ago. Call it when the session has been idle. */
 export async function dreamWhenDue($: EngineInterface, config: Config, folder: string): Promise<void> {
   const ledger = await runLedger($, folder)
-  const since = (await $.clock.now()) - (ledger.lastDreamAt ?? 0)
-  if (ledger.failures >= PARKED_AFTER || since < config.memory.dream.min_hours_between * 3_600_000) return
+  const now = await $.clock.now()
+  const since = now - (ledger.lastDreamAt ?? 0)
+  if (isParked(ledger, now) || since < config.memory.dream.min_hours_between * 3_600_000) return
   const talks = await newestTalks($, ledger.covered, MAX_CONVERSATIONS * 4)
   if (talks.reduce((sum, { chars }) => sum + chars, 0) <= 8192) return
   const started = await startRun($, config, folder, 'dream', { trigger: 'dream' })

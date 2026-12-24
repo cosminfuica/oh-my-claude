@@ -214,6 +214,9 @@ describe('sections', () => {
       'kibitz  12 wakes · 2m10 ago',
       'recall  1 waiting · 4 surfaced',
     ])
+    expect(memoryRows({ ...activity, hasFailed: true }, 'my-repo', NOW)[1]).toEqual(
+      expect.objectContaining({ text: 'kibitz  12 wakes · failed 2m10 ago', color: 'warning' }),
+    )
     expect(memoryRows(undefined, 'my-repo', NOW)).toEqual([])
     expect(locationRow('/home/me/dev/my-repo', '/home/me', 'main', 40).text).toBe('~/dev/my-repo · main')
     expect(locationRow('/home/me/dev/my-repo', '/home/me', 'main', 17).text).toBe('…v/my-repo · main')

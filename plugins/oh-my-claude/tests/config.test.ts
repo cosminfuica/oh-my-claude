@@ -88,6 +88,12 @@ test('settings that cannot be read are reported, and no evidence goes then', asy
   expect(w.read(old)).toBe('x')
 })
 
+test('a skill is switched off by the names that omo and Claude Code show', () => {
+  const text = '{"disabled_skills":["git-master","oh-my-claude:frontend","visualize"]}'
+  const { config, problems } = resolveConfig([{ path: 'user', text }])
+  expect([config.disabled_skills, problems]).toEqual([['git', 'frontend', 'visualize'], []])
+})
+
 const NOWHERE = { value: { kind: 'other', size: 0, mtimeMs: 0, isLink: true } } as const
 for (const [what, path, answer] of [
   ['a link that leads nowhere', '/w/.oh-my-claude/settings.jsonc', NOWHERE],

@@ -13,7 +13,7 @@
 | Comment rules and messages in `hooks/comments.ts` | [go-claude-code-comment-checker](https://github.com/code-yeongyu/go-claude-code-comment-checker) 0.8.0, rewritten | [MIT](licenses/comment-checker.txt) |
 | `scripts/ulw-loop-engine.mjs` | omo's `ulw-loop` component, bundled and patched | [MIT](licenses/codex-components.txt) |
 | `mcp/lsp.mjs` | omo's `lsp-tools-mcp` package, which includes code from pi-lsp-client, bundled with omo's `lsp-core` package | [MIT](licenses/lsp-tools-mcp.txt) for `lsp-tools-mcp`, [Sustainable Use License 1.0](licenses/oh-my-openagent.md) for `lsp-core` |
-| `mcp/ast-grep.mjs`, and each `.mjs` file under `skills/` whose first line names an upstream file | omo at commit `b637f603`, bundled for Node.js | [Sustainable Use License 1.0](licenses/oh-my-openagent.md) |
+| `mcp/ast-grep.mjs`, and each `.mjs` file under `skills/` whose first lines name an upstream file | omo at commit `b637f603`, bundled for Node.js | [Sustainable Use License 1.0](licenses/oh-my-openagent.md) |
 | Everything else | Written for this repository | [Apache License 2.0](licenses/Apache-2.0.txt) |
 
 The Sustainable Use License allows use for your own internal business purposes and for non-commercial or personal use. It allows sharing only free of charge and for non-commercial purposes. The Apache License covers this repository's own code and does not relicense anything above it in the table.

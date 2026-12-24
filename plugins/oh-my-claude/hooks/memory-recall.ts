@@ -1,7 +1,7 @@
 import type { ApiMessage, EngineInterface } from 'claude-code'
 import type { MemoryActivity } from '../types'
 import type { Config } from './config'
-import { rungsOf } from './delegation'
+import { modelFor } from './delegation'
 import { clip, type Moment, momentsSince, type Nudge, nudgeProblem, renderNudge, renderReseed, renderWake, TOOLS } from './memory-kibitzer'
 import { planQueries, rankNotes, toolTexts } from './memory-search'
 import { redact } from './memory-secrets'
@@ -96,14 +96,15 @@ export async function lookForNotes($: EngineInterface, config: Config, folder: s
 async function wake($: EngineInterface, config: Config, folder: string, now: Mind, moment: Moment): Promise<void> {
   const { max_items: max, tool_budget: budget } = config.memory.recall
   const queries = planQueries(now.prompts, now.tools.flat())
-  const [model] = rungsOf('quick', config)[0] ?? []
-  if (max === 0 || model === undefined || queries.length === 0) return
+  if (max === 0 || queries.length === 0) return
   const notes = (await readNotes($, folder)).filter((note) => note.path !== AGREEMENTS)
   const known = await knownNotes($)
   const candidates = rankNotes(notes, queries, max, known).filter(({ path }) => !now.offered.has(path))
   const startedAt = await $.clock.now()
   now.shownAt = now.shownAt.filter((at) => at > startedAt - COOLDOWN.ms)
   if (candidates.length === 0 || now.shownAt.length >= COOLDOWN.wakes || startedAt < now.quietUntil) return
+  const model = await modelFor($, 'quick', config)
+  if (model === undefined) return
 
   const { moments, cursor } = momentsSince(await $.session.messages(), now.cursor)
   const isRecorded = moments.some((one) => (moment.id === undefined ? one.text === moment.text : one.id === moment.id))
@@ -131,9 +132,11 @@ async function wake($: EngineInterface, config: Config, folder: string, now: Min
     const wait = Math.min(300_000, 1000 * 2 ** (now.failures - 1)) * (0.5 + 0.5 * Math.random())
     now.quietUntil = (await $.clock.now()) + Math.max(1000, wait)
     $.ui.log(`memory: Kibitzer: ${failure}`, { to: 'debug' })
+    await report($, () => ({ hasFailed: true }))
     if (now.failures === 3) $.ui.log(gateFailed(failure))
     return
   }
+  if (now.failures > 0) await report($, () => ({ hasFailed: false }))
   now.failures = 0
   now.cursor = cursor
   const readMeanwhile = await knownNotes($)

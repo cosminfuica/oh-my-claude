@@ -5,7 +5,7 @@ import type {
   PromptSubmitInput,
   ToolCallInput,
 } from 'claude-code'
-import { ALIASES, CATEGORIES, MEMORY_AGENTS, READ_ONLY, type Rung, RUNGS } from './agents'
+import { ALIASES, CATEGORIES, LANES, MEMORY_AGENTS, READ_ONLY, type Rung, RUNGS } from './agents'
 import { type AgentSettings, type Config, configHome } from './config'
 import { writingPart } from './read-only'
 import { claudeFolder, errorText, isHuman, readText, skillText, STATE_DIR, type ToolAnswer } from './shared'
@@ -43,8 +43,15 @@ export const agentNames = (config: Config): string[] =>
     (name) => !MEMORY_AGENTS.some((agent) => agent === `oh-my-claude:${name}`),
   )
 
+/** A reviewer takes the model and effort that the person gives its category, as in omo. The gate keeps its own effort. */
+function laneOf(config: Config, name: string): AgentSettings {
+  const lane = LANES[name]?.map((one) => config.categories[one]).find((one) => one?.model && !one.disable)
+  if (!lane?.model || config.agents[name]?.model) return {}
+  return { model: lane.model, ...(lane.effort && name !== 'gate-reviewer' && { effort: lane.effort }) }
+}
+
 export const settingsOf = (config: Config, name: string): AgentSettings => ({
-  ...(CATEGORIES.has(name) || isOwn(name) ? config.categories[name] : {}),
+  ...(CATEGORIES.has(name) || isOwn(name) ? config.categories[name] : laneOf(config, name)),
   ...config.agents[name],
 })
 
@@ -260,6 +267,7 @@ async function planToReview($: EngineInterface, prompt: string): Promise<{ path:
   }
 }
 
+const FABLE = /fable/i
 const served = new Map<string, Promise<boolean>>()
 
 /**
@@ -277,10 +285,26 @@ async function isServed($: EngineInterface, model: string): Promise<boolean> {
     () => true,
   )
   served.set(model, asked)
+  if (!(await asked) && !FABLE.test(model))
+    $.ui.log(
+      `The model "${model}" of your settings is not available, so the next one is used. A name looks like haiku or ${ALIASES.haiku}.`,
+    )
   return asked
 }
 
-const SKILL_REQUEST = /First invoke the Skill tool with (`[^.\n]+`)\.\s*/
+/** Not every account has Fable, and a name that the person wrote may be no model, so both are asked for first. */
+export const isUnsure = (model: string, chosen: string | undefined): boolean =>
+  FABLE.test(model) || (model === chosen && !Object.hasOwn(ALIASES, model))
+
+/** The first model of an agent that this account may use. */
+export async function modelFor($: EngineInterface, name: string, config: Config): Promise<string | undefined> {
+  const { model: chosen } = settingsOf(config, name)
+  for (const [model] of rungsOf(name, config))
+    if (!isUnsure(model, chosen) || (await isServed($, model))) return model
+  return undefined
+}
+
+const SKILL_REQUEST = /First invoke the Skill tool with ([^.\n]+)\.\s*/
 
 /**
  * Puts the skills that a prompt names in front of it, as omo does. This is for agents without the Skill tool, which
@@ -289,7 +313,8 @@ const SKILL_REQUEST = /First invoke the Skill tool with (`[^.\n]+`)\.\s*/
 async function pasteSkills($: EngineInterface, prompt: string, config: Config): Promise<string> {
   const [request = '', list = ''] = SKILL_REQUEST.exec(prompt) ?? []
   const blocks: string[] = []
-  for (const [, prefix, name = ''] of list.matchAll(/`(oh-my-claude:)?([\w:-]+)`/g)) {
+  // The plugin's own names also count without backticks.
+  for (const [, prefix, name = ''] of list.matchAll(/(?:`|\b(?=oh-my-claude:))(oh-my-claude:)?([\w:-]+)/g)) {
     const folders = prefix ? [] : [`${await $.session.root()}/.claude/skills`, `${await claudeFolder($)}/skills`]
     if (!config.disabled_skills.includes(name)) folders.push(`${$.plugin.root}/skills`)
     let text: string | undefined
@@ -297,7 +322,7 @@ async function pasteSkills($: EngineInterface, prompt: string, config: Config): 
     if (text === undefined) return prompt
     blocks.push(`<skill name="${name}">\n${text}\n</skill>\n\n`)
   }
-  return blocks.join('') + prompt.replace(request, '')
+  return blocks.length === 0 ? prompt : blocks.join('') + prompt.replace(request, '')
 }
 
 export async function delegationSpawn(
@@ -332,8 +357,8 @@ export async function delegationSpawn(
     prompt = `Review the work plan at ${plan.path} for contradictions and blocking issues.`
   } else if (READ_ONLY.has(e.subagentType)) prompt = await pasteSkills($, prompt, config)
   if (e.model !== undefined) return { ...e, prompt }
-  for (const [model] of rungsOf(name, config))
-    if (!/fable/i.test(model) || (await isServed($, model))) return { ...e, prompt, model }
+  const model = await modelFor($, name, config)
+  if (model !== undefined) return { ...e, prompt, model }
   const attempted = rungsOf(name, config).map(([model]) => model)
   return { deny: `No available model for ${kind} "${name}" (attempted ${attempted.join(', ') || 'none'}).` }
 }

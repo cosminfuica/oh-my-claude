@@ -50,15 +50,15 @@ These commands help along the way:
 | `/reflect` | Draws lessons from this session. It costs model calls, so it works only after you set `"memory": { "reflection": { "enabled": true } }`. |
 | `/goal-wake lanes` | Holds back a goal's regular looks while agents still run. `/goal-wake default` brings them back. |
 
-A prompt with a single `.` tells Claude to go on with unfinished work. In plan mode a plan, loop, goal or to-do list starts no turn by itself.
+A prompt with a single `.` tells Claude to go on with unfinished work. In plan mode a plan, loop, goal or to-do list starts no turn by itself. After Esc, or a No to a permission question, Claude waits for you too. Agents and task graphs that still run go on then, and each result starts a turn. `/stop-all` ends them.
 
 In a script, `claude -p` stops agents and workflows that still run ten minutes after the last turn. Set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for long runs such as `/hyperplan` or `mass ulw`.
 
-On a Team or Enterprise login Claude Code skips some hooks of a plugin that you installed yourself, so the reply format is not added. Run `/output-style oh-my-claude:Oh My Claude` there. The comparison page names the other effects.
+On a Team or Enterprise login Claude Code skips some hooks of a plugin that you installed yourself, so the reply format is not added. Run `/output-style oh-my-claude:Oh My Claude` in each project there, or set `"outputStyle": "oh-my-claude:Oh My Claude"` in `~/.claude/settings.json` for all of them. The comparison page names the other effects.
 
 ## Settings
 
-Everything works without settings. To change something, create `~/.claude/oh-my-claude/settings.jsonc` for all projects or `.oh-my-claude/settings.jsonc` for one project. The project file wins, except that the lists `disabled_components`, `disabled_skills` and `exclude_models` of both files add up.
+Everything works without settings. To change something, create `~/.claude/oh-my-claude/settings.jsonc` for all projects or `.oh-my-claude/settings.jsonc` for one project. The project file wins, except that the lists `disabled_components`, `disabled_skills` and `exclude_models` of both files add up. Only your own file can switch off `kill-guard`.
 
 ```jsonc
 {
@@ -73,13 +73,15 @@ Everything works without settings. To change something, create `~/.claude/oh-my-
   // Switch off single parts or skills.
   "disabled_components": ["init-deep-advisor"],
   "disabled_skills": ["visualize"],
+  // Remove the slashes when `ulw` in a prompt should not start ultrawork mode. `/ultrawork` still does then.
+  // "keyword_detector": { "disabled_keywords": ["ultrawork"] },
   // Hide NAME=value secrets, bearer tokens, private keys and known kinds of tokens in the output of commands.
   // A password in YAML, JSON or a web address stays visible. Off by default, as in omo.
   "tools": { "bash": { "redactSecretsInOutput": true } }
 }
 ```
 
-`architect`, `visual-engineering` and `plan-consultant` start on Fable. The first line above moves the last two to Opus and leaves `architect` without a model, so give it one under `categories` if you want to keep it. `prompt_append` also takes the address of a file in the project, such as `file://docs/release-style.md`. `/omc-doctor` shows the model of every agent, and whether the programs the plugin needs are there.
+`architect`, `visual-engineering` and `plan-consultant` start on Fable. The first line above moves the last two to Opus and leaves `architect` without a model, so give it one under `categories` if you want to keep it. The reviewers take the model you set for `unspecified-high`, `deep` or `unspecified-low`. `prompt_append` also takes the address of a file in the project, such as `file://docs/release-style.md`. `/omc-doctor` shows the model of every agent, and whether the programs the plugin needs are there.
 
 The parts you can switch off are `ultrawork`, `reply-contract`, `todo`, `goal`, `continuation`, `delegation`, `memory`, `rules`, `edits`, `comment-checker`, `lsp`, `claim-receipt`, `kill-guard`, `loop-guard`, `stream-rules`, `reply-language`, `ask-user`, `handoff`, `stop`, `background-age`, `files`, `tps`, `manual-continue`, `output-secrets`, `git-master`, `github-cli-reminder`, `fallback-architect`, `progress`, `side-panel`, `operator-alerts`, `evidence-retention`, `init-deep-advisor`, `tips` and `onboarding`. `tps` is the line with speed and cache hits under each answer, and `progress` is the list above the prompt box. All keys and their defaults are at the top of [config.ts](plugins/oh-my-claude/hooks/config.ts).
 
@@ -98,18 +100,24 @@ context7 and grep.app are web services, so Claude Code asks before it sends them
 | Path | Content |
 | --- | --- |
 | `.oh-my-claude/` in your project | Plans, drafts, loop state and evidence. Evidence is deleted after 30 days, unless you set `"evidence": { "retention_days": 0 }`. Add the folder to `.gitignore`, or commit only `plans/` and `settings.jsonc`. |
-| `~/.claude/oh-my-claude/` | Your settings, the history of memory changes, and one small file per session with the claims of success in Claude's answers |
+| `~/.claude/oh-my-claude/` | Your settings, the history of memory changes, which also holds notes you deleted, and one small file per session with the claims of success in Claude's answers |
 | Claude Code's auto memory folder | Notes, agreements and people. The plugin adds recall, history and a check for secrets. |
 
 ## Coming from omo
 
 - Plan files have the same format. `mkdir -p .oh-my-claude && cp -R .omo/plans .oh-my-claude/` carries yours over.
 - `omo.jsonc` is not read, so copy what you need into the settings file above. Some keys have another name: `reasoning` is `effort`, a list of `models` is one `model`, and `memory.reflection.trigger.step_count` is `memory.reflection.step_count`. A key that the plugin does not know is named when a session starts.
+- Write a model without its provider and level. `anthropic/claude-opus-5-6:high` becomes `"model": "claude-opus-5-6", "effort": "high"`.
+- `~/.omo/agent/settings.json` is not read either. Its `todo.firstTurnPlan` and `todo.turnEndBackstop` are `todo.first_turn_plan` and `todo.turn_end_backstop` here. `disabled_components` switches off the tips and the kill guard.
+- Claude Code reads skills only from `~/.claude/skills` and from `.claude/skills` in a project. Link or move yours there from `~/.agents/skills`, `.agents/skills`, `~/.omo/agent/skills` and `.omo/skills`.
+- Move prompt templates to `~/.claude/commands` or `.claude/commands`. In them write `$ARGUMENTS` for `$@`, `$0` for `$1`, `$1` for `$2` and so on. Defaults such as `${1:-x}` do not exist.
 - Move the text of `~/.omo/agent/AGENTS.md` to `~/.claude/CLAUDE.md`.
 - Notes that omo saved stay in `~/.omo/memory`.
 - Scripts that read `PI_SESSION_ID` or `PI_REASONING_LEVEL` find `CLAUDE_CODE_SESSION_ID` and `CLAUDE_EFFORT` in their place.
 
-To switch the plugin off, run `/plugin disable oh-my-claude@oh-my-claude`.
+## Switch it off or remove it
+
+`/plugin disable oh-my-claude@oh-my-claude` switches the plugin off, and `/plugin uninstall oh-my-claude@oh-my-claude` removes it. Its two folders in the table above stay until you delete them.
 
 ## What is the same and what is not
 

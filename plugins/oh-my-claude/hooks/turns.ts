@@ -1,4 +1,10 @@
-import type { EngineInterface, PromptSubmitInput, TurnCompleteInput, TurnStartInput } from 'claude-code'
+import type {
+  EngineInterface,
+  PromptSubmitInput,
+  ToolCallInput,
+  TurnCompleteInput,
+  TurnStartInput,
+} from 'claude-code'
 import { errorText, isHuman } from './shared'
 
 /** A turn the plugin starts by itself: one line the person sees, and what only the model reads. */
@@ -28,6 +34,8 @@ let typedOver: string | undefined
 let running: string | undefined
 let wasCut = false
 let hasAsked = false
+/** The person said no to a tool call without a word. Claude Code then waits for them, but ends the turn as an answer. */
+let isRefused = false
 
 export const isBusy = (): boolean => running !== undefined
 
@@ -39,6 +47,7 @@ export function noteTurnStart(e: TurnStartInput): void {
 export function takeTyped(turnId: string): void {
   running = turnId
   typedOver = undefined
+  isRefused = false
 }
 
 /** The model asks the person something with a tool. That is reason enough to end the turn with work left. */
@@ -46,14 +55,25 @@ export function noteAsk(): void {
   hasAsked = true
 }
 
-/** A turn ends. Answers whether the main conversation asked something with a tool in it. */
-export function noteTurnEnd(e: TurnCompleteInput): boolean {
-  if (e.agentId !== undefined) return false
-  running = undefined
-  wasCut = e.reason === 'aborted'
+const REFUSED = /^(?:Error: )?The user doesn't want to proceed with this tool use\. [^)]*\)\. STOP /
+
+/** What a tool call answered. Refused with words of the person, the model goes on with those. */
+export function noteAnswer(e: ToolCallInput, text = ''): void {
+  if (e.agentId === undefined && REFUSED.test(text)) isRefused = true
+}
+
+/**
+ * A turn ends. Answers whether the main conversation asked something with a tool in it, and how the turn ended: a no
+ * without a word stops it, like Esc.
+ */
+export function noteTurnEnd(e: TurnCompleteInput): { end: TurnCompleteInput; asked: boolean } {
+  if (e.agentId !== undefined) return { end: e, asked: false }
+  const end = isRefused && e.reason === 'answer' ? { ...e, reason: 'aborted' as const, isAborted: true } : e
   const asked = hasAsked
-  hasAsked = false
-  return asked
+  running = undefined
+  wasCut = end.reason === 'aborted'
+  hasAsked = isRefused = false
+  return { end, asked }
 }
 
 /** Questions the person has time to answer while the work goes on. How each one ends reaches the model by itself. */
