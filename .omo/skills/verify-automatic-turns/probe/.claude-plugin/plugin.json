@@ -1,0 +1,8 @@
+{
+  "name": "probe",
+  "version": "0.1.0",
+  "description": "Writes down what a plugin's own hooks hear of the prompts it sends.",
+  "engines": {
+    "claude-code": ">=2.1.358"
+  }
+}

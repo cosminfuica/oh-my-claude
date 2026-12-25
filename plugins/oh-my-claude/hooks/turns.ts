@@ -59,7 +59,9 @@ const REFUSED = /^(?:Error: )?The user doesn't want to proceed with this tool us
 
 /** What a tool call answered. Refused with words of the person, the model goes on with those. */
 export function noteAnswer(e: ToolCallInput, text = ''): void {
-  if (e.agentId === undefined && REFUSED.test(text)) isRefused = true
+  if (e.agentId !== undefined || !REFUSED.test(text)) return
+  isRefused = true
+  dropTurn()
 }
 
 /**
@@ -71,7 +73,7 @@ export function noteTurnEnd(e: TurnCompleteInput): { end: TurnCompleteInput; ask
   const end = isRefused && e.reason === 'answer' ? { ...e, reason: 'aborted' as const, isAborted: true } : e
   const asked = hasAsked
   running = undefined
-  wasCut = end.reason === 'aborted'
+  if (!isCalledOff(e.turnId)) wasCut = end.reason === 'aborted'
   hasAsked = isRefused = false
   return { end, asked }
 }
@@ -138,11 +140,15 @@ export async function abortTurn($: EngineInterface): Promise<void> {
   for (let tries = 0; isEnding && running === turnId && tries < 50; tries++) await $.clock.sleep(100)
 }
 
-let queued: { text: string } | undefined
+/** An automatic prompt, and how often the person had interrupted when its turn was decided. */
+type Prompt = { text: string; at: number }
+/** The prompt that waits, and the one that has left the queue: its turn is the next to start. */
+let queued: Prompt | undefined
+let entering: Prompt | undefined
 let owed: NextTurn | undefined
 let interruptions = 0
 
-/** How often the person wrote or stopped continuation. A turn decided before the last time must not start. */
+/** How often the person wrote, said no or stopped continuation. A turn decided before the last time must not start. */
 export const timesInterrupted = (): number => interruptions
 
 type Delay = 'monitor' | 'userGrace' | 'providerRetry'
@@ -197,12 +203,22 @@ export function startLater(
 export async function startTurn($: EngineInterface, turn: NextTurn): Promise<void> {
   cancelLater()
   owed = turn
-  if (queued !== undefined) return
-  const prompt = { text: turn.shown }
+  if (queued !== undefined) {
+    queued.at = interruptions
+    return
+  }
+  const prompt = { text: turn.shown, at: interruptions }
   queued = prompt
-  const result = await $.prompt.submit(prompt).catch((error) => ({ drop: errorText(error) }))
-  if (queued === prompt) queued = undefined
-  if (result.drop !== undefined) $.ui.log(`continuation not started: ${result.drop}`, { to: 'debug' })
+  const result = await $.prompt.submit({ text: prompt.text }).catch((error) => ({ drop: errorText(error) }))
+  const isQueued = queued === prompt
+  if (isQueued) queued = undefined
+  if (result.drop === undefined) {
+    // `ownTurn` has let a prompt in, but never hears one that a timer sent.
+    if (isQueued) entering = prompt
+    return
+  }
+  if (entering === prompt) entering = undefined
+  $.ui.log(`continuation not started: ${result.drop}`, { to: 'debug' })
 }
 
 let answersSent = 0
@@ -233,6 +249,32 @@ export async function sendAnswer($: EngineInterface, text: string, isTheirs: boo
   $.ui.log(`${what} reaches the agent with your next message: ${drop}`)
 }
 
+/** The turn that `callOff` ended. The person did not stop it, and nothing follows from it. */
+let calledOff: string | undefined
+
+export const isCalledOff = (turnId: string): boolean => calledOff === turnId
+
+/**
+ * Ends a turn that is about to ask the model for the first time, if the plugin decided on it before the person last did
+ * something. Answers whether it did. `turn.start` would be too late: while the hook on `turn.complete` works, Claude
+ * Code holds back the one on `turn.start`, but the turn itself for 3 seconds at most.
+ */
+export async function callOff($: EngineInterface, turnId: string): Promise<boolean> {
+  const prompt = entering ?? queued
+  entering = undefined
+  if (prompt === undefined) return false
+  const messages = await $.session.messages({ last: 1 })
+  // The last message is what the turn begins with. Claude Code names the plugin there, on a line above its prompt.
+  const begins = `The ${$.plugin.name} plugin sent a message:\n${prompt.text}`
+  if ('deny' in messages || !messages.at(-1)?.text.startsWith(begins)) return false
+  if (queued === prompt) queued = undefined
+  if (prompt.at === interruptions) return false
+  calledOff = turnId
+  // After an empty answer alone Claude Code would try once more.
+  await $.turn.abort({ turnId })
+  return true
+}
+
 /** Forgets a turn that was decided, or is being decided, and has not begun. */
 export function dropTurn(): void {
   cancelLater()
@@ -261,6 +303,7 @@ export function ownTurn($: EngineInterface, e: PromptSubmitInput): { hidden: str
   }
   if (e.origin.kind !== 'plugin' || e.origin.name !== $.plugin.name || e.text !== queued?.text) return undefined
   const turn = owed
+  entering = queued
   queued = owed = undefined
-  return turn === undefined ? { drop: 'your message replaced this automatic turn' } : { hidden: turn.hidden }
+  return turn === undefined ? { drop: 'this automatic turn gave way to what you did' } : { hidden: turn.hidden }
 }

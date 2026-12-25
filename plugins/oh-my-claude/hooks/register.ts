@@ -131,7 +131,9 @@ import {
 } from './todo'
 import { timeStep, tpsTurnEnd } from './tps'
 import {
+  callOff,
   dropTurn,
+  isCalledOff,
   isPlanMode,
   isStopped,
   noteAnswer,
@@ -420,15 +422,19 @@ export const register: Register = (on) => {
   })
 
   on('turn.step', async function* ($, e, next) {
+    const { turnId, index } = e
+    const cut = { turnId, index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as const
     if (e.agentId === undefined) {
+      if (index === 0 && (await callOff($, turnId))) {
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return cut
+      }
       noteRequest()
-      takeTyped(e.turnId)
+      takeTyped(turnId)
       takeGoalHint()
       replyLanguageRequest()
     }
     const loaded = await settings($)
-    const { turnId, index } = e
-    const cut = { turnId, index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as const
     const answer = await part($, loaded, 'loop-guard', () => loopGuardStep($, e))
     if (answer !== undefined) {
       if (answer !== '') yield { kind: 'text', index: 0, text: answer }
@@ -481,6 +487,8 @@ export const register: Register = (on) => {
     await part($, loaded, 'handoff', () => handoffTurnEnd($, e, config))
     await part($, loaded, 'ask-user', () => askTurnEnd($, ended))
     await part($, loaded, 'tps', () => tpsTurnEnd($, e))
+    // Nothing follows from a turn that never asked the model. The goal goes on after the person's own turn.
+    if (isCalledOff(e.turnId)) return done
     // One continuation at most: a plan or loop outranks a goal, and a goal outranks open todos. Any of them
     // brings the language server's findings along, so those are asked for only when none goes on. A reminder for a
     // reply that only repeated itself comes before them all, and nothing follows where it did not help.
