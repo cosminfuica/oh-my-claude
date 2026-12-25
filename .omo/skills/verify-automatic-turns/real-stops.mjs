@@ -14,7 +14,8 @@ import { JOB_RULES, openLab } from './open-lab.mjs'
  */
 async function atSlowEnd({ folder, project, lab, answers, asked, startJob }) {
   mkdirSync(join(folder, 'bin'))
-  writeFileSync(join(folder, 'bin/gopls'), '#!/usr/bin/env node\nsetInterval(() => {}, 1000)\n', { mode: 0o755 })
+  // It reads and never answers, and ends when the session that started it does.
+  writeFileSync(join(folder, 'bin/gopls'), '#!/usr/bin/env node\nprocess.stdin.resume()\n', { mode: 0o755 })
   process.env.PATH = `${folder}/bin:${process.env.PATH}`
   lab('start', '--plan', ...JOB_RULES, '--allow', 'Write', '--allow', 'Edit')
   const file_path = join(realpathSync(project), 'main.go')
