@@ -26,7 +26,7 @@ import {
   tasksOf,
   withoutColor,
 } from './todo-calls'
-import { isOwed, mayContinue, type NextTurn } from './turns'
+import { dropTurn, isOwed, mayContinue, type NextTurn } from './turns'
 
 type Task = TodoPhase['tasks'][number]
 
@@ -458,6 +458,8 @@ export async function todoCommand($: EngineInterface, e: CommandRunInput): Promi
   const say = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
   const commit = async (phases: TodoPhase[], action: string, text: string, isRemoval = false) => {
     await $.state.set(TODOS, phases, { lasts: 'transcript' })
+    // An app such as T3 Code runs a command only after the turn, and then the next reminder waits already.
+    if (isOwed(reminder) && !tasksOf(phases).some(isOpen)) dropTurn()
     return { ...say(text), context: [userEdit(`/todo ${action}`, phases, isRemoval)] }
   }
   const count = (phases: readonly TodoPhase[]) => `${phases.length} phase(s), ${tasksOf(phases).length} task(s)`
