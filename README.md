@@ -52,7 +52,7 @@ These commands help along the way:
 
 A prompt with a single `.` tells Claude to go on with unfinished work. In plan mode a plan, loop, goal or to-do list starts no turn by itself. After Esc, or a No to a permission question, Claude waits for you too. Agents and task graphs that still run go on then, and each result starts a turn. `/stop-all` ends them. A No to a step of an agent does not stop the work, the agent reports it.
 
-In T3 Code, Cancel in a permission question makes Claude wait too, and Decline refuses only that step. When you go back to an earlier message, a stop or a pause from after it no longer holds.
+In T3 Code, Cancel in a permission question makes Claude wait too, and Decline refuses only that step. The Stop button also ends the agents and commands in the background, because the app then closes Claude Code. When you go back to an earlier message, a stop or a pause from after it no longer holds. The app takes no `/goal pause` and `/goal resume`, so use `/stop-continuation` and `/goal continue`. It stops a running turn for `/goal continue`, as its Stop button does. Most other commands wait until the turn is over. The app does not show the notes of the plugin, for example that a goal has paused. `/goal` shows how the goal stands.
 
 In a script, `claude -p` stops agents and workflows that still run ten minutes after the last turn. Set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for long runs such as `/hyperplan` or `mass ulw`.
 

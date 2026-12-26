@@ -527,6 +527,12 @@ const RESUME = 'Resume goal'
 
 const forPerson = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
 
+/** T3 Code, which draws nothing for a plugin, refuses `/goal resume`. */
+export async function forApp($: EngineInterface, text: string): Promise<string> {
+  if (!text.includes('/goal resume') || (await $.session.surfaces()).length > 0) return text
+  return text.replaceAll('/goal resume', '/goal continue')
+}
+
 /** A turn that runs goes on with the goal by itself. */
 async function beginGoal($: EngineInterface): Promise<string> {
   const { value: on } = await $.state.get(CONTINUATION)
@@ -546,8 +552,9 @@ async function beginGoal($: EngineInterface): Promise<string> {
 export async function goalCommand($: EngineInterface, e: CommandRunInput): Promise<CommandRunResult | undefined> {
   const args = e.args.trim()
   // During a turn Claude Code shows only one line of what its own command answers.
-  const answer = (text: string) => forPerson(isBusy() ? text.replaceAll('\n', ' · ') : text)
-  const word = args.toLowerCase()
+  const answer = async (text: string) => forPerson(await forApp($, isBusy() ? text.replaceAll('\n', ' · ') : text))
+  // T3 Code does not pass `/goal resume` on.
+  const word = args.toLowerCase().replace(/^continue$/, 'resume')
   const { value: goal } = await $.state.get(GOAL)
   const isChange = word === 'pause' || word === 'resume'
   if (!goal)

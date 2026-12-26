@@ -17,7 +17,7 @@ import {
   pauseWorks,
   type PlanRun,
 } from './plans'
-import { setGoal } from './goal'
+import { forApp, setGoal } from './goal'
 import { errorText, isHuman, STATE_DIR } from './shared'
 import { dropTurn, isBusy, isOwed, mayContinue, type NextTurn } from './turns'
 
@@ -263,9 +263,10 @@ export async function stopContinuation($: EngineInterface, hasGoals = true): Pro
   }
   const what = paused.length > 0 ? ` Paused: ${paused.join(', ')}. Nothing was deleted.` : ''
   const again = goal && goal.status !== 'complete' ? '/ulw-execute, /ulw-loop or /goal resume' : '/ulw-execute or /ulw-loop'
-  return (
+  return forApp(
+    $,
     `Automatic continuation is off for this session.${what}${unsaved} Run ${again} to switch it on again. ` +
-    `A goal set with Claude Code's own /goal goes on until /goal clear.`
+      `A goal set with Claude Code's own /goal goes on until /goal clear.`,
   )
 }
 
