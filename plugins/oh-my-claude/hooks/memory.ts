@@ -88,7 +88,10 @@ function look($: EngineInterface, config: Config, folder: string, moment: Moment
 
 export async function memoryStart($: EngineInterface, config: Config): Promise<void> {
   const folder = await memoryFolder($, config)
-  if (folder !== undefined) await sweepRuns($, folder)
+  if (folder === undefined) return
+  await sweepRuns($, folder)
+  // The side panel may still count a hint that was lost when the session was closed.
+  await markKnown($, [])
 }
 
 export async function memoryPrompt($: EngineInterface, e: PromptSubmitInput, config: Config): Promise<string[]> {
