@@ -200,6 +200,17 @@ async function planTouched($: EngineInterface, e: ToolCallInput, answer: ToolAns
   return e.file_path.replaceAll('\\', '/')
 }
 
+async function notePlan($: EngineInterface, path: string): Promise<void> {
+  const key = { plugin: 'oh-my-claude', key: 'plans_touched' } as const
+  const { value: plans = [], version } = await $.state.get(key)
+  const count = (plans.find((plan) => plan.path === path)?.count ?? 0) + 1
+  const now = [...plans.filter((plan) => plan.path !== path), { path, count }]
+  const { isSet } = await $.state.set(key, now, { ifVersion: version, lasts: 'transcript' })
+  // Claude may read two plans at once. Then the other one was noted in between. `update()` does the same, but
+  // `npm test` loads this file without the module `claude-code`.
+  if (!isSet) await notePlan($, path)
+}
+
 export async function delegationAfterTool($: EngineInterface, e: ToolCallInput, answer: ToolAnswer): Promise<void> {
   if (e.agentId !== undefined || answer.isError) return
   if (
@@ -209,14 +220,7 @@ export async function delegationAfterTool($: EngineInterface, e: ToolCallInput, 
     await $.state.set({ plugin: 'oh-my-claude', key: 'plan_executing' }, true, { lasts: 'transcript' })
   const path = await planTouched($, e, answer)
   if (path === undefined) return
-  // shortcut: of two plans touched by parallel calls one may go unnoted. Give each plan its own state if that bites.
-  const { value: plans = [] } = await $.state.get({ plugin: 'oh-my-claude', key: 'plans_touched' })
-  const count = (plans.find((plan) => plan.path === path)?.count ?? 0) + 1
-  await $.state.set(
-    { plugin: 'oh-my-claude', key: 'plans_touched' },
-    [...plans.filter((plan) => plan.path !== path), { path, count }],
-    { lasts: 'transcript' },
-  )
+  await notePlan($, path)
 }
 
 /** Why the plan gate refuses an agent, or undefined when it is open. */
@@ -246,7 +250,14 @@ async function planGate($: EngineInterface, name: string): Promise<string | unde
 
 async function planToReview($: EngineInterface, prompt: string): Promise<{ path: string } | { deny: string }> {
   const { value: touched = [] } = await $.state.get({ plugin: 'oh-my-claude', key: 'plans_touched' })
-  const named = [...new Set((prompt.match(PLAN_FILES) ?? []).map((path) => path.replaceAll('\\', '/')))]
+  const root = await $.session.root()
+  // A name may hold what ends the pattern, such as a space, so the plans of this session are looked for whole.
+  const whole = touched
+    .flatMap(({ path }) => [path, path.replace(`${root}/`, '')])
+    .map(quoted)
+    .sort((a, b) => b.length - a.length)
+  const plans = new RegExp([...whole, PLAN_FILES.source].join('|'), 'gi')
+  const named = [...new Set((prompt.match(plans) ?? []).map((path) => path.replaceAll('\\', '/')))]
   if (named.length > 1)
     return {
       deny:
@@ -264,7 +275,6 @@ async function planToReview($: EngineInterface, prompt: string): Promise<{ path:
         `or touch the plan file in this session first.`,
     }
   }
-  const root = await $.session.root()
   const isAbsolute = (path: string) => /^([\\/]|[a-z]:[\\/])/i.test(path)
   const absolute = (path: string) => (isAbsolute(path) ? path : `${root}/${path}`)
   const land = (path: string) => $.fs.stat(absolute(path), { resolve: true }).catch(() => undefined)
