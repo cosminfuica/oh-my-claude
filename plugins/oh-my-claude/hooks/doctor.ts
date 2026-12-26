@@ -44,14 +44,14 @@ async function programLines($: EngineInterface): Promise<string[]> {
   ]
 }
 
-function modelLines(name: string, config: Config): string[] {
+function modelLines(name: string, config: Config, current: string): string[] {
   const { model: chosen, effort: own, disable } = settingsOf(config, name)
   if (disable) return [`  ${name}: disabled by settings.jsonc`]
   let first: string | undefined
   let isOpen = true
   let fallbacks = 0
   const lines = choicesOf(name, config).map(([model, effort], i) => {
-    const pattern = excludedBy(model, config.exclude_models)
+    const pattern = excludedBy(model === 'inherit' ? current : model, config.exclude_models)
     const state =
       pattern !== undefined
         ? `excluded by exclude_models \`${pattern}\``
@@ -72,6 +72,7 @@ function modelLines(name: string, config: Config): string[] {
 
 export async function omcDoctor($: EngineInterface, { config, problems }: Loaded): Promise<{ text: string }> {
   const names = agentNames(config)
+  const current = await $.session.model()
   const isCategory = (name: string) => CATEGORIES.has(name) || (isOwn(name) && Object.hasOwn(config.categories, name))
   return {
     text: [
@@ -82,10 +83,10 @@ export async function omcDoctor($: EngineInterface, { config, problems }: Loaded
       `exclude_models: ${config.exclude_models.join(', ') || 'none'}`,
       '',
       'categories',
-      ...names.filter(isCategory).flatMap((name) => modelLines(name, config)),
+      ...names.filter(isCategory).flatMap((name) => modelLines(name, config, current)),
       '',
       'agents',
-      ...names.filter((name) => !isCategory(name)).flatMap((name) => modelLines(name, config)),
+      ...names.filter((name) => !isCategory(name)).flatMap((name) => modelLines(name, config, current)),
     ].join('\n'),
   }
 }

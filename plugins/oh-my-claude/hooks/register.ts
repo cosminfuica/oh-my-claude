@@ -388,7 +388,9 @@ export const register: Register = (on) => {
   for (const name of Object.keys(RUNGS))
     on('agent.offer', { agent: `oh-my-claude:${name}` }, async ($, e, next) => {
       const loaded = await settings($)
-      const isOffered = await part($, loaded, 'delegation', async () => isUsable(name, loaded.config))
+      const isOffered = await part($, loaded, 'delegation', async () =>
+        isUsable(name, loaded.config, await $.session.model()),
+      )
       return isOffered === false ? { isOffered } : next(e)
     })
 

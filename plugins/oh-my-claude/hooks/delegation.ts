@@ -34,14 +34,14 @@ Appealing to, briefing, or explaining anything to the plan reviewer is strictly 
 To get another review round after editing the plan, spawn a NEW plan-reviewer task. Do not attempt to revive or message the completed session.
 </system-reminder>`
 
+const isForMemory = (name: string): boolean => MEMORY_AGENTS.some((agent) => agent === `oh-my-claude:${name}`)
+
 /** Whether an agent exists only because the person's settings name it, under `categories` or `agents`. */
-export const isOwn = (name: string): boolean => !Object.hasOwn(RUNGS, name)
+export const isOwn = (name: string): boolean => !Object.hasOwn(RUNGS, name) && !isForMemory(name)
 
 /** The agents that Claude may start: the bundled ones, then the person's own. */
 export const agentNames = (config: Config): string[] =>
-  [...new Set([RUNGS, config.categories, config.agents].flatMap(Object.keys))].filter(
-    (name) => !MEMORY_AGENTS.some((agent) => agent === `oh-my-claude:${name}`),
-  )
+  [...new Set([RUNGS, config.categories, config.agents].flatMap(Object.keys))].filter((name) => !isForMemory(name))
 
 /** A reviewer takes the model and effort that the person gives its category, as in omo. The gate keeps its own effort. */
 function laneOf(config: Config, name: string): AgentSettings {
@@ -55,12 +55,17 @@ export const settingsOf = (config: Config, name: string): AgentSettings => ({
   ...config.agents[name],
 })
 
+/** A text for a regular expression that finds just this text. */
+const quoted = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 export function excludedBy(model: string, patterns: readonly string[]): string | undefined {
-  const id = ALIASES[model] ?? model
+  const bare = model.replace(/\[1m\]$/i, '')
+  const id = ALIASES[bare] ?? bare
+  const names = [model, id, `anthropic/${id}`, ...Object.keys(ALIASES).filter((alias) => ALIASES[alias] === id)]
   return patterns.find((pattern) => {
     const parts = pattern.trim().split('*')
-    const wanted = new RegExp(`^${parts.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i')
-    return pattern.trim() !== '' && [model, id, `anthropic/${id}`].some((name) => wanted.test(name))
+    const wanted = new RegExp(`^${parts.map(quoted).join('.*')}$`, 'i')
+    return pattern.trim() !== '' && names.some((name) => wanted.test(name))
   })
 }
 
@@ -71,12 +76,14 @@ export function choicesOf(name: string, config: Config): Rung[] {
   return [...(model ? [[model] as const] : []), ...(RUNGS[isOwn(name) ? OWN_AGENT_BASE : name] ?? [])]
 }
 
-/** The models the settings leave for an agent. */
-export const rungsOf = (name: string, config: Config): Rung[] =>
-  choicesOf(name, config).filter(([one]) => excludedBy(one, config.exclude_models) === undefined)
+/** The models the settings leave for an agent. `inherit` stands for `parent`, the model of whoever starts it. */
+export const rungsOf = (name: string, config: Config, parent: string): Rung[] =>
+  choicesOf(name, config).filter(
+    ([one]) => excludedBy(one === 'inherit' ? parent : one, config.exclude_models) === undefined,
+  )
 
-export const isUsable = (name: string, config: Config): boolean =>
-  !settingsOf(config, name).disable && rungsOf(name, config).length > 0
+export const isUsable = (name: string, config: Config, parent: string): boolean =>
+  !settingsOf(config, name).disable && rungsOf(name, config, parent).length > 0
 
 const MAX_PROMPT_BYTES = 256 * 1024
 
@@ -106,33 +113,43 @@ async function promptAppend($: EngineInterface, name: string, value: string | un
   return undefined
 }
 
+/** Registers an agent as its file has it, but on this model and with what the settings change. */
+export async function registerAgent(
+  $: EngineInterface,
+  name: string,
+  [model, effort]: Rung,
+  settings: AgentSettings = {},
+): Promise<void> {
+  const file = await $.fs.read(`${$.plugin.root}/agents/${isOwn(name) ? OWN_AGENT_BASE : name}.md`)
+  const [, head = '', body = ''] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(file) ?? []
+  const field = (key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(head)?.[1]
+  const names = (key: string) => field(key)?.split(', ')
+  const description = isOwn(name) ? `Tasks of the kind "${name}".` : JSON.parse(field('description') ?? '""')
+  await $.agent.register({
+    name,
+    description: settings.description ?? (description as string),
+    prompt: [settings.prompt ?? body.trim(), await promptAppend($, name, settings.prompt_append)]
+      .filter(Boolean)
+      .join('\n\n'),
+    model,
+    effort: settings.effort ?? effort ?? field('effort'),
+    ...(field('tools') && { tools: names('tools') }),
+    ...(field('disallowedTools') && { disallowedTools: names('disallowedTools') }),
+    ...(field('omitClaudeMd') && { omitClaudeMd: true as const }),
+  })
+}
+
 /** Registers the bundled agents again where the person's settings change them, and adds the person's own. */
 export async function delegationStart($: EngineInterface, config: Config): Promise<void> {
+  const current = await $.session.model()
   for (const name of agentNames(config)) {
     const settings = settingsOf(config, name)
-    const [model, effort] = rungsOf(name, config)[0] ?? []
-    if (settings.disable || model === undefined) continue
-    if (Object.keys(settings).length === 0 && model === RUNGS[name]?.[0]?.[0]) continue
-    const file = await $.fs.read(`${$.plugin.root}/agents/${isOwn(name) ? OWN_AGENT_BASE : name}.md`)
-    const [, head = '', body = ''] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(file) ?? []
-    const field = (key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(head)?.[1]
-    const names = (key: string) => field(key)?.split(', ')
-    const description = isOwn(name) ? `Tasks of the kind "${name}".` : JSON.parse(field('description') ?? '""')
-    const spec = {
-      name,
-      description: settings.description ?? (description as string),
-      prompt: [settings.prompt ?? body.trim(), await promptAppend($, name, settings.prompt_append)]
-        .filter(Boolean)
-        .join('\n\n'),
-      model,
-      effort: settings.effort ?? effort ?? field('effort'),
-      ...(field('tools') && { tools: names('tools') }),
-      ...(field('disallowedTools') && { disallowedTools: names('disallowedTools') }),
-      ...(field('omitClaudeMd') && { omitClaudeMd: true as const }),
-    }
-    await $.agent
-      .register(spec)
-      .catch((error) => $.ui.log(`The agent "${name}" of your settings was not added: ${errorText(error)}`))
+    const [rung] = rungsOf(name, config, current)
+    if (settings.disable || rung === undefined) continue
+    if (Object.keys(settings).length === 0 && rung[0] === RUNGS[name]?.[0]?.[0]) continue
+    await registerAgent($, name, rung, settings).catch((error) =>
+      $.ui.log(`The agent "${name}" of your settings was not added: ${errorText(error)}`),
+    )
   }
 }
 
@@ -294,14 +311,25 @@ async function isServed($: EngineInterface, model: string): Promise<boolean> {
 
 /** Not every account has Fable, and a name that the person wrote may be no model, so both are asked for first. */
 export const isUnsure = (model: string, chosen: string | undefined): boolean =>
-  FABLE.test(model) || (model === chosen && !Object.hasOwn(ALIASES, model))
+  FABLE.test(model) || (model === chosen && model !== 'inherit' && !Object.hasOwn(ALIASES, model))
 
-/** The first model of an agent that this account may use. */
-export async function modelFor($: EngineInterface, name: string, config: Config): Promise<string | undefined> {
+/** The first model of an agent that this account may use. The conversation starts it, unless `parent` is given. */
+export async function modelFor(
+  $: EngineInterface,
+  name: string,
+  config: Config,
+  parent?: string,
+): Promise<string | undefined> {
   const { model: chosen } = settingsOf(config, name)
-  for (const [model] of rungsOf(name, config))
+  for (const [model] of rungsOf(name, config, parent ?? (await $.session.model())))
     if (!isUnsure(model, chosen) || (await isServed($, model))) return model
   return undefined
+}
+
+/** The model for a question that the plugin asks itself. `inherit` is a word for agents, the API does not know it. */
+export async function answerModel($: EngineInterface, config: Config): Promise<string | undefined> {
+  const model = await modelFor($, 'quick', config)
+  return model === 'inherit' ? $.session.model() : model
 }
 
 /** It goes on in the next line only where that names one more skill. */
@@ -366,9 +394,9 @@ export async function delegationSpawn(
     prompt = `Review the work plan at ${plan.path} for contradictions and blocking issues.`
   } else if (READ_ONLY.has(e.subagentType)) prompt = await pasteSkills($, prompt, config)
   if (e.model !== undefined) return { ...e, prompt }
-  const model = await modelFor($, name, config)
+  const model = await modelFor($, name, config, e.parentModel)
   if (model !== undefined) return { ...e, prompt, model }
-  const attempted = rungsOf(name, config).map(([model]) => model)
+  const attempted = rungsOf(name, config, e.parentModel).map(([model]) => model)
   return { deny: `No available model for ${kind} "${name}" (attempted ${attempted.join(', ') || 'none'}).` }
 }
 

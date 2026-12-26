@@ -1,7 +1,7 @@
 import type { ApiMessage, EngineInterface } from 'claude-code'
 import type { MemoryActivity } from '../types'
 import type { Config } from './config'
-import { modelFor } from './delegation'
+import { answerModel } from './delegation'
 import { clip, type Moment, momentsSince, type Nudge, nudgeProblem, renderNudge, renderReseed, renderWake, TOOLS } from './memory-kibitzer'
 import { planQueries, rankNotes, toolTexts } from './memory-search'
 import { redact } from './memory-secrets'
@@ -103,7 +103,7 @@ async function wake($: EngineInterface, config: Config, folder: string, now: Min
   const startedAt = await $.clock.now()
   now.shownAt = now.shownAt.filter((at) => at > startedAt - COOLDOWN.ms)
   if (candidates.length === 0 || now.shownAt.length >= COOLDOWN.wakes || startedAt < now.quietUntil) return
-  const model = await modelFor($, 'quick', config)
+  const model = await answerModel($, config)
   if (model === undefined) return
 
   const { moments, cursor } = momentsSince(await $.session.messages(), now.cursor)

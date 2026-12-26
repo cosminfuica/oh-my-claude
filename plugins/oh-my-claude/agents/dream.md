@@ -1,6 +1,6 @@
 ---
 name: dream
-description: Background agent that consolidates the project's memory across conversations and maintains people knowledge. The plugin starts it; do not start it yourself.
+description: "Background agent that consolidates the project's memory across conversations and maintains people knowledge. The plugin starts it; do not start it yourself."
 tools: Read, Grep, Edit, Write
 model: sonnet
 effort: low

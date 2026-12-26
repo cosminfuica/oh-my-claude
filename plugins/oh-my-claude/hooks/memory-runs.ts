@@ -1,7 +1,7 @@
 import type { EngineInterface, TurnCompleteInput } from 'claude-code'
 import { type Config, configHome } from './config'
 import { MEMORY_AGENTS } from './agents'
-import { modelFor } from './delegation'
+import { modelFor, registerAgent } from './delegation'
 import {
   changedFiles,
   changedNotes,
@@ -134,12 +134,13 @@ export async function startRun(
       if (request.from === undefined) run.covered[talk.id] = kept.at(-1)?.line ?? 0
     }
     await $.fs.write(`${dir}/transcript.md`, `backlog_remaining: ${left}\n\n${transcript}`)
+    // A launch takes only short names of models, and one from a timer passes none of the plugin's own hooks.
+    await registerAgent($, kind, [model])
     const spawned = await $.agent.spawn({
       subagentType: `oh-my-claude:${kind}`,
       description: kind === 'dream' ? 'Consolidate memory' : 'Reflect on this session',
       prompt: await taskText($, run, request),
       cwd: run.copy.files,
-      model,
     })
     if (spawned.deny !== undefined) throw new Error(spawned.deny)
     active = { ...run, ...(spawned.agentId === undefined ? {} : { agentId: spawned.agentId }) }
