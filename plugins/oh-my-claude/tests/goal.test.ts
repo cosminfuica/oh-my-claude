@@ -2,6 +2,8 @@ import type { On, RenderSurface, SessionMessage, SessionRateLimit } from 'claude
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { CUT_OFF_TEXT, cutObjective, elapsedText, stallText } from '../hooks/goal-text'
+import { goalBack } from '../hooks/goal'
+import type { Goal } from '../types'
 import { asksModel, box, end, pressEsc, refusing, request, result, say, stopper, world, write } from './world'
 
 const call = ($: Engine, name: string, input: object = {}) =>
@@ -508,6 +510,22 @@ for (const act of ['Esc', '/goal pause', '/goal clear', '/stop-continuation', '/
     else await type($, ...(act.slice(1).split(' ') as [string, string?]))
     expect(w.bar.at(-1)).toBe('')
   })
+
+test('what Claude Code puts back as it takes a message back wakes no goal that the person stopped', () => {
+  const goalIs = (status: Goal['status'], more: Partial<Goal> = {}): Goal =>
+    ({ objective: 'x', status, createdAt: 0, updatedAt: 0, startedAt: 0, continuations: 0, unattended: 0, tokens: 0, ...more })
+  const active = goalIs('active')
+  const table: [string, Goal | null, Goal | null | undefined, Goal | null][] = [
+    ['paused with /goal pause', active, goalIs('paused'), goalIs('paused')],
+    ['stopped with Esc', active, goalIs('paused', { stoppedBy: 'stop' }), goalIs('paused', { stoppedBy: 'stop' })],
+    ['cleared', active, null, null],
+    // On a rewind Claude's own work on the goal is undone too.
+    ['closed by Claude', active, goalIs('complete'), active],
+    ['closed when the message came', goalIs('complete'), goalIs('paused'), goalIs('complete')],
+    ['of a session that is resumed', active, undefined, active],
+  ]
+  for (const [name, then, now, stays] of table) expect(goalBack(then, now), name).toEqual(stays)
+})
 
 test('after a no, /goal resume sets off more than one turn', { plugins: [stopper] }, async ($, on) => {
   const w = goalWorld(on)

@@ -1,7 +1,7 @@
 import type { ClassicEventOf, EngineInterface, Timer, ToolCallInput } from 'claude-code'
 import { errorText, type ToolAnswer } from './shared'
 import { isPrintRun } from './todo'
-import { isStopped } from './turns'
+import { sendLate } from './turns'
 
 const MINUTE_MS = 60_000
 const FIRST_REPORT_MS = 10 * MINUTE_MS
@@ -138,9 +138,6 @@ async function reportAges($: EngineInterface): Promise<void> {
   await planReports($)
   if (lines.length === 0) return
   const text = lines.join('\n')
-  const sent = (await isStopped($))
-    ? { drop: 'continuation is off' }
-    : await $.prompt.submit({ text, wait: false }).catch((error) => ({ drop: errorText(error) }))
   // The person reads the prompt. Without one, they still get the line.
-  if (sent.drop !== undefined) $.ui.log(text)
+  if ((await sendLate($, text)).drop !== undefined) $.ui.log(text)
 }

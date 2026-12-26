@@ -225,9 +225,14 @@ export async function continuationCompacted($: EngineInterface): Promise<string[
   ]
 }
 
+/** From now on nothing goes on by itself. */
+export async function switchOff($: EngineInterface): Promise<void> {
+  await $.state.set(STATE, { ...FRESH, stopped: true }, { lasts: 'transcript' })
+}
+
 export async function stopContinuation($: EngineInterface, hasGoals = true): Promise<string> {
   dropTurn()
-  await $.state.set(STATE, { ...FRESH, stopped: true }, { lasts: 'transcript' })
+  await switchOff($)
   const paused = (await pauseWorks($, await $.session.root(), await $.session.id())).map((name) => `plan \`${name}\``)
   const goal = hasGoals ? (await $.state.get(GOAL)).value : undefined
   if (goal?.status === 'active') {

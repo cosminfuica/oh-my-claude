@@ -10,7 +10,7 @@ import type {
   TurnStepInput,
 } from 'claude-code'
 import { isHuman, likeness } from './shared'
-import type { NextTurn } from './turns'
+import { type NextTurn, noteGuardCut } from './turns'
 
 const CALLS_REMEMBERED = 64
 const IDENTICAL_RUN = 3
@@ -326,6 +326,7 @@ export async function loopGuardStep(
       shown: interrupted(end),
       hidden: `The loop guard stopped the previous turn because you kept calling \`${end.tool}\` with arguments that had already been blocked. ${RECOVER}`,
     }
+  noteGuardCut()
   await $.turn.abort({ turnId })
   return isFirst ? '' : interrupted(end)
 }
