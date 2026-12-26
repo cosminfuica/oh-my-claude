@@ -554,6 +554,13 @@ export async function goalCommand($: EngineInterface, e: CommandRunInput): Promi
     return isChange
       ? answer(`cannot update goal: no goal exists. A goal you set with /goal has no ${word}: /goal clear ends it.`)
       : undefined
+  // `claude --resume <id> "/goal resume"` says itself what becomes of the goal, so nobody is asked. One that Claude Code
+  // has not put back yet is asked about.
+  const due = cause
+  if (word !== '') {
+    soon?.cancel()
+    cause = undefined
+  }
   if (word === 'resume') return answer(await beginGoal($))
   if (word === 'pause') {
     if (goal.status === 'blocked' || goal.status === 'complete')
@@ -572,45 +579,51 @@ export async function goalCommand($: EngineInterface, e: CommandRunInput): Promi
   const isReplaced =
     (await isPrintRun($)) ||
     (await $.ui.ask(`Replace goal?\nNew objective: ${args}`, [REPLACE, 'Cancel']).catch(() => 'Cancel')) === REPLACE
-  if (!isReplaced) return {}
+  if (!isReplaced) {
+    // That says nothing about the old one.
+    cause = due
+    askSoon($)
+    return {}
+  }
   if (args !== goal.objective) await newGoal($, args)
   return answer(await beginGoal($))
 }
 
 let hasStarted = false
 let isResuming = false
-/** What may have left a goal without its next turn: the person came back to the session, or the plugin loaded again. */
-let cause: 'resumed' | 'loaded' | undefined
+/** What may have left a goal without its next turn: the plugin loaded again, or the person came back to the session. */
+let cause: 'loaded' | 'resumed' | undefined = 'loaded'
 let soon: { cancel(): void } | undefined
 
-/** The plugin has started. Until then Claude Code holds the first prompt back. */
+/** The plugin has started. Until then Claude Code holds the first prompt back, but not always a command. */
 export function goalStarted($: EngineInterface): void {
   hasStarted = true
-  cause ??= 'loaded'
   askSoon($)
 }
 
-/** The person's own SessionStart hooks run now, and the first prompt waits for them too. */
-export function goalResuming(): void {
+/** The person's own SessionStart hooks run now. The first prompt waits for them too, but not a command. */
+export function goalResuming(e: ClassicEventOf['classic.SessionStart']): void {
   isResuming = true
   soon?.cancel()
+  // A fork changes nothing: in a new process the plugin has just loaded, and after /branch the goal goes on.
+  if (e.source !== 'fork') cause = e.source === 'resume' ? 'resumed' : undefined
 }
 
-export function goalResumed($: EngineInterface, e: ClassicEventOf['classic.SessionStart']): void {
+export function goalResumed($: EngineInterface): void {
   isResuming = false
-  // A forked session goes on with the goal of the first one, so what `goalStarted` noted stands.
-  if (e.source !== 'fork') cause = e.source === 'resume' ? 'resumed' : undefined
   askSoon($)
 }
 
 /** A person who came back with a prompt is not asked about the goal. */
 function askSoon($: EngineInterface): void {
   if (!hasStarted || isResuming || cause === undefined) return
-  const isBack = cause === 'resumed'
-  cause = undefined
   const before = timesInterrupted()
   soon?.cancel()
-  soon = $.clock.after(FIRST_PROMPT_MS, () => (timesInterrupted() === before ? askToResume($, isBack) : undefined))
+  soon = $.clock.after(FIRST_PROMPT_MS, () => {
+    const isBack = cause === 'resumed'
+    cause = undefined
+    return timesInterrupted() === before ? askToResume($, isBack) : undefined
+  })
 }
 
 /** A resumed session asks before an unfinished goal goes on: the person may have come back for something else. */

@@ -582,9 +582,9 @@ export const register: Register = (on) => {
   })
 
   on('classic.SessionStart', async ($, e, next) => {
-    goalResuming()
+    goalResuming(e)
     const answer = await next(e)
-    await part($, await settings($), 'goal', async () => goalResumed($, e))
+    await part($, await settings($), 'goal', async () => goalResumed($))
     return answer
   })
 
