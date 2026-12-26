@@ -17,6 +17,7 @@ import { continuationCompacted } from './continuation'
 import { sessionFiles } from './files'
 import { redact } from './memory-secrets'
 import { findPlan } from './plans'
+import { isResume } from './resume'
 import { errorText, isHuman, STATE_DIR } from './shared'
 import { abortTurn, dropTurn } from './turns'
 
@@ -55,9 +56,12 @@ const WRITE_USD: readonly (readonly [RegExp, number, number?])[] = [
   [/haiku/, 1.25],
 ]
 
-/** What Claude Code writes in the person's name: commands and their output, notices, the summary after /compact. */
+/**
+ * What Claude Code writes in the person's name: commands and their output, notices, the summary after /compact. And a
+ * dot, which asks for nothing of its own.
+ */
 const NOT_TYPED =
-  /^\s*(?:<(?:command|local-command|bash|task|system)-|\[Request interrupted by|This session is being continued from a)/
+  /^\s*(?:<(?:command|local-command|bash|task|system)-|\[Request interrupted by|This session is being continued from a|\.\s*$)/
 
 type Opened = ClassicEventOf['classic.SessionStart']
 
@@ -138,7 +142,7 @@ let isHinted = false
 export async function handoffPrompt($: EngineInterface, e: PromptSubmitInput): Promise<void> {
   timer?.cancel()
   isAttended = isHuman(e.origin)
-  if (isAttended && !e.isMeta) await keep($, { request: cut(e.text) })
+  if (isAttended && !e.isMeta && !isResume(e)) await keep($, { request: cut(e.text) })
 }
 
 /** Notes what only a reply tells, how long the cache lasts and how the person pays, and waits for the cache to expire. */
