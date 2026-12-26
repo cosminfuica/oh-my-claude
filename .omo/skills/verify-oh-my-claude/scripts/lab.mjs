@@ -46,11 +46,11 @@ async function start() {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { plan: { type: 'boolean' }, allow: { type: 'string', multiple: true, default: [] } },
+    options: { plan: { type: 'boolean' }, host: { type: 'boolean' }, allow: { type: 'string', multiple: true, default: [] } },
   })
   if (readdirSync(run).length > 0) throw new Error(`${run} is not empty. Every run needs a folder of its own.`)
   const session = randomUUID()
-  writeFileSync(at('lab.json'), JSON.stringify({ session, plugin }))
+  writeFileSync(at('lab.json'), JSON.stringify({ session, plugin, isHost: values.host === true }))
   for (const name of ['home', 'config', 'project', 'tmp']) mkdirSync(at(name))
   execFileSync('git', ['init', '--quiet', at('project')])
   const key = `sk-ant-lab-${'0'.repeat(40)}`
@@ -78,14 +78,18 @@ async function start() {
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
     DISABLE_AUTOUPDATER: '1',
+    ...(values.host && { CLAUDE_CODE_ENTRYPOINT: 'lab-host' }),
   }
   const claude = ['claude', '--plugin-dir', plugin, '--debug-file', at('debug.log'), '--session-id', session, '--permission-mode', 'default']
   const words = ['env', '-i', ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...claude, ...positionals]
-  tmux('new-window', '-t', 'lab', '-n', 'claude', '-c', at('project'), ...words)
+  // A host on the Agent SDK, such as T3 Code, draws no prompt box and sends each message as a line of JSON through a pipe.
+  const host = ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompt-tool', 'stdio']
+  const program = values.host ? ['bash', '-c', 'exec "$@" < <(cat)', 'host', ...words, ...host] : words
+  tmux('new-window', '-t', 'lab', '-n', 'claude', '-c', at('project'), ...program)
   await until('the plugin and the prompt box', 30, () => {
     if (!isUp()) throw new Error('Claude Code has exited. Read debug.log.')
     mustLoad(see())
-    return /hooks module oh-my-claude@inline loaded/.test(textOf('debug.log')) && /^❯/m.test(see())
+    return /hooks module oh-my-claude@inline loaded/.test(textOf('debug.log')) && (values.host || /^❯/m.test(see()))
   })
   await doctor()
 }
@@ -124,7 +128,9 @@ async function release() {
 
 /** type '<text>': types it and presses Enter once the prompt box shows it. */
 async function type() {
-  const text = args.join(' ')
+  const typed = args.join(' ')
+  const message = { type: 'user', message: { role: 'user', content: typed }, parent_tool_use_id: null }
+  const text = JSON.parse(textOf('lab.json')).isHost ? JSON.stringify(message) : typed
   tmux('send-keys', '-t', 'lab:claude', '-l', text)
   await until('the typed text on the screen', 5, () => see().replace(/\s+/g, '').includes(text.replace(/\s+/g, '').slice(-20)))
   tmux('send-keys', '-t', 'lab:claude', 'Enter')
