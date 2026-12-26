@@ -15,6 +15,8 @@ You need Claude Code 2.1.358 or newer and Git. The bundled command line tools al
 
 Start a new session afterwards. To try a checkout without installing it, run `claude --plugin-dir plugins/oh-my-claude`.
 
+Newer versions do not come by themselves. Open `/plugin`, go to **Marketplaces** and select `oh-my-claude` to update now or to turn on auto-update.
+
 Some parts work only when their tool is there: [ast-grep](https://ast-grep.github.io) for structural search, `gh` for the GitHub skill, Chrome for browser checks, and a language server for each language you want diagnostics in. `/lsp-setup` helps with the last one.
 
 ## Use
