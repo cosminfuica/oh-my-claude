@@ -604,10 +604,11 @@ export const register: Register = (on) => {
 
   on('session.compact', async ($, e, next) => {
     const compacted = await next(e)
-    if (e.agentId !== undefined || e.trigger === 'precompute' || compacted.skip !== undefined) return compacted
+    if (e.trigger === 'precompute' || compacted.skip !== undefined) return compacted
     const loaded = await settings($)
+    await part($, loaded, 'rules', () => rulesCompacted($, e.agentId))
+    if (e.agentId !== undefined) return compacted
     serversCompacted()
-    await part($, loaded, 'rules', () => rulesCompacted($))
     await part($, loaded, 'files', () => filesCompacted($, e.messages))
     await part($, loaded, 'claim-receipt', () => receiptsCompacted($))
     await part($, loaded, 'memory', () => memoryCompacted($))
