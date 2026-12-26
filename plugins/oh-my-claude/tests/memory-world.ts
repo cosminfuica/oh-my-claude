@@ -1,4 +1,4 @@
-import type { ApiContentBlock, ModelCompleteInput, On, PromptSubmitInput, SessionMessage } from 'claude-code'
+import type { AgentSpec, ApiContentBlock, ModelCompleteInput, On, PromptSubmitInput, SessionMessage } from 'claude-code'
 import { type Engine, mock } from 'claude-code/testing'
 
 export const ROOT = '/w'
@@ -8,6 +8,7 @@ export const MEMORY = '/home/me/.claude/projects/-w/memory'
 export const HISTORY = '/home/me/.claude/oh-my-claude/memory-history/-w'
 export const RUNS = '/home/me/.claude/oh-my-claude/memory-runs/-w'
 export const runFolder = (id: string): string => `${RUNS}/${id}-s1`
+const AGENT_FILE = '---\nname: x\ndescription: "Dreams."\ntools: Read, Write\nmodel: sonnet\neffort: low\n---\n\nThe body.\n'
 
 /** A project with an auto memory folder, a pretend git that knows add and commit, and a model that says what a test sets. */
 export function memoryWorld(on: On, notes: Record<string, string> = {}, settings: Record<string, unknown> = {}) {
@@ -19,6 +20,8 @@ export function memoryWorld(on: On, notes: Record<string, string> = {}, settings
   const world = {
     clock,
     disk,
+    /** Another id stands for a restart: the module begins anew, and the state of the conversation is still there. */
+    id: 's1',
     commits: [] as { subject: string; paths: string[]; author: string }[],
     logs: [] as string[],
     commands: [] as string[],
@@ -27,7 +30,9 @@ export function memoryWorld(on: On, notes: Record<string, string> = {}, settings
     prompts: [] as PromptSubmitInput[],
     /** The prompts of the agents the plugin started. */
     spawned: [] as string[],
-    agents: [] as { id: string; type: string; model: string | undefined }[],
+    agents: [] as { id: string; type: string; model: string }[],
+    /** The agents that the plugin registered, each as it was registered last. */
+    registered: new Map<string, AgentSpec>(),
     stopped: [] as string[],
     /** When folders were last changed. Others say 1. */
     times: new Map<string, number>(),
@@ -84,12 +89,14 @@ export function memoryWorld(on: On, notes: Record<string, string> = {}, settings
   on('session.repo', () => ({ value: null }))
   on('session.root', () => ({ value: ROOT }))
   on('session.cwd', () => ({ value: ROOT }))
-  on('session.id', () => ({ value: 's1' }))
+  on('session.id', () => ({ value: world.id }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.info', () => ({ value: { transcriptPath: '/home/me/.claude/projects/-w/s1.jsonl' } }))
   on('session.messages', () => ({ value: world.messages }))
   on('session.start', () => ({ cwd: ROOT }))
   on('fs.read', (_$, e) => {
     if (e.path.endsWith('/prompts/kibitzer.md')) return { value: 'persona' }
+    if (/\/agents\/\w+\.md$/.test(e.path)) return { value: AGENT_FILE }
     const text = disk.get(e.path)
     return text === undefined ? missing : { value: text }
   })
@@ -127,13 +134,20 @@ export function memoryWorld(on: On, notes: Record<string, string> = {}, settings
     return { value: { isAnswered: true as const, text: '', content, usage } }
   })
   on('agent.spawn', (_$, e) => {
+    if (e.model?.startsWith('claude-')) return { deny: 'a launch takes only short names of models' }
     world.spawned.push(e.prompt)
     const agentId = `agent-${world.spawned.length}`
     // The test kit hands on the Agent tool's own names, where the engine says `subagentType`.
     const { subagent_type: type = e.subagentType } = e as { subagent_type?: string }
-    world.agents.push({ id: agentId, type, model: e.model })
+    // A launch from a timer passes none of the plugin's own hooks. So only what was registered before counts.
+    world.agents.push({ id: agentId, type, model: world.registered.get(type)?.model ?? 'sonnet' })
     // The test kit gives a plugin the id from `result`, where the engine gives it from `agentId`.
     return { model: 'sonnet', agentId, result: { agentId } } as never
+  })
+  on('agent.register', (_$, e) => {
+    const agent = `oh-my-claude:${e.name}`
+    world.registered.set(agent, e)
+    return { value: { agent } } as never
   })
   on('agent.list', () => ({ value: world.agents as never }))
   on('tool.check', (_$, { input }) => {

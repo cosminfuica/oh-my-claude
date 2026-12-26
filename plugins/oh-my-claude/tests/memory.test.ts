@@ -1,4 +1,4 @@
-import type { ModelCompleteInput } from 'claude-code'
+import type { ModelCompleteInput, On } from 'claude-code'
 import { describe, type Engine, expect, test } from 'claude-code/testing'
 import type { MemoryActivity } from '../types'
 import { AWS_KEY, endTurn, HISTORY, MEMORY, memoryWorld, ROOT, runFolder, RUNS, say, typed } from './memory-world'
@@ -8,6 +8,16 @@ const line = (type: string, content: string) =>
   JSON.stringify({ type, uuid: 'u', sessionId: 's1', timestamp: '2026-12-24T10:00:00Z', message: { content } })
 const ROW = line('user', 'use tabs')
 const nudge = { type: 'tool_use', id: 'n1', name: 'nudge', input: { path: 'vpn.md', hint: 'The vpn note records that the deploy run hangs without the VPN.' } }
+
+/** What the side panel is told about the looks. */
+function activity(on: On) {
+  const states: MemoryActivity[] = []
+  on('state.set', { key: 'memory_activity' }, (_$, e, next) => {
+    states.push(e.value as MemoryActivity)
+    return next(e)
+  })
+  return states
+}
 
 describe('recall', () => {
   test('a note that fits reaches the model once, with the next tool result', async ($, on) => {
@@ -29,11 +39,48 @@ describe('recall', () => {
     expect(world.requests.length).toBe(asked)
   })
 
-  test('no model is asked when nothing fits, or when the model has read the note itself', async ($, on) => {
+  test('a hint that waits when the session is closed is looked for again', async ($, on) => {
+    const states = activity(on)
     const world = memoryWorld(on, { 'vpn.md': VPN })
+    world.answers = [[nudge], [], [nudge]]
+    await say($, world, 'run the deploy script')
+    expect(states.at(-1)).toMatchObject({ waiting: 1, surfaced: 0 })
+    world.id = 's2'
+    await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+    expect(states.at(-1)).toMatchObject({ waiting: 0 })
+    await say($, world, 'run the deploy script')
+    const { context = [] } = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(context.filter((text) => text.includes('source="[[vpn.md]]"'))).toHaveLength(1)
+    expect(states.at(-1)).toMatchObject({ waiting: 0, surfaced: 1 })
+    const asked = world.requests.length
+    world.id = 's3'
+    await say($, world, 'run the deploy script')
+    expect(world.requests.length).toBe(asked)
+  })
+
+  test('a hint that still waits for a tool to end is not taken twice', async ($, on) => {
+    let end = () => {}
+    on('tool.call', { tool: 'Bash' }, async (_$, e, next) => {
+      await new Promise<void>((resolve) => (end = resolve))
+      return next(e)
+    })
+    const world = memoryWorld(on, { 'vpn.md': VPN, 'db.md': '---\ndescription: The database moves weekly\n---\nAsk where it is.\n' })
+    world.answers = [[nudge], [], [nudge]]
+    await say($, world, 'run the deploy script')
+    const answer = $.tool.call({ tool: 'Bash', command: 'cat config/database.yml' })
+    await world.clock.settle()
+    end()
+    const { context = [] } = await answer
+    expect(world.requests).toHaveLength(4)
+    expect(context.filter((text) => text.includes('source="[[vpn.md]]"'))).toHaveLength(1)
+  })
+
+  test('no model is asked when nothing fits, or when the model has read the notes itself', async ($, on) => {
+    const world = memoryWorld(on, { 'vpn.md': VPN, 'keys.md': VPN, 'staging.md': VPN })
     await say($, world, 'paint the fence green')
     expect(world.requests.length).toBe(0)
-    await $.tool.call({ tool: 'Read', file_path: `${MEMORY}/vpn.md` })
+    const read = (name: string) => $.tool.call({ tool: 'Read', file_path: `${MEMORY}/${name}.md` })
+    await Promise.all(['vpn', 'keys', 'staging'].map(read))
     await say($, world, 'run the deploy script')
     expect(world.requests.length).toBe(0)
   })
@@ -70,20 +117,33 @@ describe('the cost and the limits of recall', () => {
     expect(world.requests.at(-1)?.prompt).toContain('<path>vpn.md</path>')
   })
 
-  test('a look that failed counts as failed until one works', async ($, on) => {
-    const states: unknown[] = []
-    on('state.set', { key: 'memory_activity' }, (_$, e, next) => {
-      states.push((e.value as MemoryActivity).hasFailed)
-      return next(e)
-    })
+  test('a look that failed counts as failed until one works, also when the session was closed between them', async ($, on) => {
+    const states = activity(on)
     const world = memoryWorld(on, { 'vpn.md': VPN, 'db.md': VPN.replaceAll('deploy', 'database') })
     world.isDown = true
     await say($, world, 'deploy it now')
-    expect(states).toEqual([undefined, true])
+    expect(states).toEqual([
+      { wakes: 1, waiting: 0, surfaced: 0, lastWakeAt: world.clock.now(), hasFailed: true },
+    ])
+    world.id = 's2'
     world.isDown = false
     await world.clock.advance(60_000)
     await say($, world, 'migrate the database')
-    expect(states.slice(2)).toEqual([true, false])
+    expect(states.at(-1)).toMatchObject({ wakes: 2, lastWakeAt: world.clock.now(), hasFailed: false })
+  })
+
+  test('a look during /clear leaves nothing in the new conversation, which looks for itself', async ($, on) => {
+    const states = activity(on)
+    on('model.complete', { model: 'haiku' }, (_$, e, next) => {
+      world.id = 's2'
+      return next(e)
+    })
+    const world = memoryWorld(on, { 'vpn.md': VPN })
+    world.answers = [[nudge], [], [nudge]]
+    await say($, world, 'run the deploy script')
+    expect(states).toEqual([])
+    await say($, world, 'run the deploy script')
+    expect(states.at(-1)).toMatchObject({ wakes: 1, waiting: 1 })
   })
 
   test('a file that the person keeps from Claude is kept from the advisor', async ($, on) => {
@@ -94,6 +154,16 @@ describe('the cost and the limits of recall', () => {
     await say($, world, 'run the deploy script')
     const results = world.requests.at(-1)?.promptMessages?.at(-1)?.content.map(({ content }) => content)
     expect(results).toEqual(['".env" may not be read here.', 'a.ts:1:HOST', 'HOST'])
+  })
+
+  test('with inherit the advisor and /people ask the model of the conversation', async ($, on) => {
+    const settings = { '/w/.oh-my-claude/settings.jsonc': '{"categories":{"quick":{"model":"inherit"}}}' }
+    const ana = '---\ndescription: Person - Ana\n---\nIDENTITY: engineer\n'
+    const world = memoryWorld(on, { ...settings, 'vpn.md': VPN, 'person-ana.md': ana })
+    await say($, world, 'run the deploy script')
+    await typed($, 'people', 'ana --ask "what is the job"')
+    expect(world.requests.map(({ model }) => model)).toEqual(['claude-opus-5-6', 'claude-opus-5-6'])
+    expect(world.logs).toEqual([])
   })
 
   test('an excluded model is not asked, and no run starts on one', async ($, on) => {
@@ -174,6 +244,25 @@ describe('where the memory is', () => {
     // The listing of a folder does not tell that the file behind a link changed.
     world.disk.set(`${MEMORY}/vpn.md`, 'The host is inside the VPN.\n')
     expect(await typed($, 'memory-doctor')).toContain('vpn.md (description is missing)')
+  })
+
+  // In the kit no command can start a turn, as in an app such as T3 Code.
+  test('/remember asks Claude once the command is over, and names another way in claude -p', async ($, on) => {
+    on('prompt.submit', { text: /the box is grey/ }, () => ({ drop: 'blocked by a hook' }))
+    const world = memoryWorld(on, { 'MEMORY.md': '' })
+    for (const box of ['blue', 'grey'])
+      expect(await typed($, 'remember', `the box is ${box}`)).toBe(
+        'memory request for -w goes out next, if the session stays open',
+      )
+    await world.clock.advance(300)
+    expect(world.logs.at(-1)).toBe('memory request not sent: blocked by a hook')
+    world.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-cli'
+    expect(await typed($, 'remember', 'the box is red')).toContain('in `claude -p` ask for it in words')
+    await world.clock.advance(300)
+    expect(world.prompts).toHaveLength(1)
+    const [{ text = '' } = {}] = world.prompts
+    expect(text).toStartWith('[MEMORY REQUEST]')
+    expect(text).toContain('\n\nthe box is blue\n\nA note about a person goes into its own file')
   })
 
   test('the commands are gone when the component is switched off', async ($, on) => {
@@ -277,6 +366,17 @@ describe('agreements', () => {
     const forged = await $.tool.call({ tool: 'Write', file_path: `${MEMORY}/Agreements.md`, content })
     expect(forged.deny).toContain('marked by: human')
   })
+  test('the index keeps what else stands on a line that names them', async ($, on) => {
+    const kept = ['- [Agreements](agreements.md), [Style](style.md): how we work', 'Read [them](agreements.md). Answer in French.']
+    const world = memoryWorld(on, { 'MEMORY.md': [...kept, '- [Ours](agreements.md) — read first', ''].join('\n') })
+    const added = ['never force-push', 'follow [the guide](docs/guide.md)', 'ask first']
+    for (const text of added) await typed($, 'agreements', `add ${text}`)
+    expect(world.disk.get(`${MEMORY}/MEMORY.md`)?.split('\n')).toEqual([
+      ...kept,
+      expect.stringMatching(/^- \[Agreements\]\(agreements\.md\) — .*: follow \[the guide\]\(docs\/guide\.md\); never force-push; ask first$/),
+      '',
+    ])
+  })
 })
 
 describe('background runs', () => {
@@ -334,6 +434,28 @@ describe('background runs', () => {
     await world.clock.advance(31 * 60_000)
     expect(world.spawned.length).toBe(1)
   })
+
+  for (const [more, model] of [
+    [{}, 'sonnet'],
+    [{ categories: { 'unspecified-low': { model: 'claude-opus-5-5' } } }, 'claude-opus-5-5'],
+    [{ disabled_components: ['delegation'], exclude_models: ['claude-sonnet-5-6'] }, 'claude-sonnet-5'],
+  ] as const)
+    test(`a dream that starts by itself runs on the model of its category: ${model}`, async ($, on) => {
+      const world = memoryWorld(on, {
+        '/w/.oh-my-claude/settings.jsonc': JSON.stringify({ memory: { dream: { enabled: true } }, ...more }),
+        '/home/me/.claude/projects/-w/s1.jsonl': ROW,
+      })
+      world.transcript = `${line('user', 'x'.repeat(9000))}\n`
+      await endTurn($, world)
+      await world.clock.advance(31 * 60_000)
+      expect(world.agents.map((agent) => agent.model)).toEqual([model])
+      expect(world.registered.get('oh-my-claude:dream')).toMatchObject({
+        description: 'Dreams.',
+        prompt: 'The body.',
+        effort: 'low',
+        tools: ['Read', 'Write'],
+      })
+    })
 
   test('reflection is off unless the settings turn it on, a dream runs by hand', async ($, on) => {
     const world = memoryWorld(on, { 'vpn.md': VPN, '/home/me/.claude/projects/-w/s1.jsonl': ROW })

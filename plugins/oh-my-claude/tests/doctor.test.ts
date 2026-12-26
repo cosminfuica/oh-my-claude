@@ -13,8 +13,10 @@ test('the doctor checks the programs and says what becomes of each model', async
   const settings = {
     exclude_models: ['claude-fable-*'],
     agents: { deep: { model: 'sonnet', effort: 'high' } },
-    categories: { quick: { disable: true } },
+    categories: { quick: { disable: true }, 'unspecified-high': { model: 'inherit' } },
   }
+  let model = 'claude-opus-5-6'
+  on('session.model', () => ({ value: model }))
   const w = world(on, { '.oh-my-claude/settings.jsonc': JSON.stringify(settings) })
   w.stdout = 'v22.17.1\n'
   await say($, w, 'hi')
@@ -36,11 +38,21 @@ test('the doctor checks the programs and says what becomes of each model', async
     2. opus (high), built-in: not reached
 `)
   expect(text).toContain('  quick: disabled by settings.jsonc\n')
+  expect(text).toContain(`  unspecified-high: inherit
+    1. inherit, settings.jsonc: runs first
+    2. opus, built-in: not reached
+`)
+  model = 'claude-fable-5-1'
+  expect((await doctor($)).join('\n')).toContain(`  unspecified-high: opus
+    1. inherit, settings.jsonc: excluded by exclude_models \`claude-fable-*\`
+    2. opus, built-in: runs first
+`)
 })
 
 test('only Fable has a next model at the start of an agent', async ($, on) => {
   const text = '{"ok":false,"error":{"message":"No ast-grep.","details":{"hints":["brew install x","y"]}}}'
   on('mcp.call', () => ({ value: { content: [{ type: 'text', text }], isError: true } }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   const w = world(on)
   w.stdout = 'v22.18.0\n'
   await say($, w, 'hi')

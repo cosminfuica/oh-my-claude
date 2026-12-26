@@ -1,7 +1,7 @@
 import type { AgentInfo, On, ToolCallInput, ToolCallResult } from 'claude-code'
 import { type Engine, expect, test } from 'claude-code/testing'
 import { stopReport } from '../hooks/stop'
-import { command, end, say, world } from './world'
+import { command, end, request, ROOT, say, SESSION, world } from './world'
 
 const OFF =
   "Automatic continuation is off for this session. Run /ulw-execute or /ulw-loop to switch it on again. A goal set with Claude Code's own /goal goes on until /goal clear."
@@ -58,6 +58,19 @@ ${OFF}`)
   w.agents = []
   await run($)
   expect(stopped).toEqual(['cron'])
+})
+
+test('ends all that runs also when the disk takes no note of the paused plan', async ($, on) => {
+  const file = '.oh-my-claude/boulder.json'
+  on('fs.rename', { to: `${ROOT}/${file}` }, () => ({ deny: 'failed: ENOSPC' }))
+  const work = { active_plan: 'p.md', plan_name: 'p', status: 'active', session_ids: [`claude:${SESSION}`] }
+  world(on, { [file]: JSON.stringify({ schema_version: 2, active_work_id: 'p-1', works: { 'p-1': work } }) })
+  const stopped = tools(on)
+  await start($)
+  const { text } = await run($)
+  expect(text).toStartWith('Stopped 4 item(s):')
+  expect(text).toMatch(/for this session\. The plan could not be paused: .*ENOSPC.*\. Run /)
+  expect(stopped).toEqual(['flow', 'shell', 'watch', 'cron'])
 })
 
 for (const how of ['is still running after 120s. It was', 'was'])
@@ -130,6 +143,25 @@ test('ends the running turn first, and waits for it but not for the next one', a
   await w.clock.advance(100)
   expect(order).toEqual(['abort t', 'CronList'])
   await answer
+})
+
+test('names the turn that it ended', async ($, on) => {
+  const w = world(on)
+  const jobs = [CRON]
+  tools(on, { cron: { deny: REFUSED } }, jobs)
+  on('turn.abort', async () => {
+    await end($, w, '', { reason: 'aborted', isAborted: true })
+    return { value: undefined }
+  })
+  await request($)
+  expect((await run($)).text).toStartWith('Stopped the turn and nothing else.\nCould not stop 1 item(s):\n')
+  await $.tool.call({ tool: 'mcp__oh-my-claude__create_goal', objective: 'ship it' })
+  await request($)
+  expect((await run($)).text).toStartWith('Stopped the turn and 1 item(s):\n- goal: goal "ship it"\n')
+  jobs.pop()
+  await request($)
+  expect((await run($)).text).toStartWith('Stopped the turn. Nothing else was running.\n')
+  expect((await run($)).text).toStartWith('Stopped: nothing was running.\n')
 })
 
 test('a command that answers late is waited for and stopped, one that does not answer is named', async ($, on) => {

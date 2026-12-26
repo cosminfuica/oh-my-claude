@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { TodoPhase } from '../types'
 import { asksQuestion, parseTodoMarkdown, todoMarkdown } from '../hooks/todo'
 import { changeTodos } from '../hooks/todo-calls'
-import { end, request, say, world } from './world'
+import { asksModel, command, end, queue, readsWords, request, result, say, world } from './world'
 
 const LIST = [
   { phase: 'Investigate', items: ['Reproduce bug'] },
@@ -308,6 +308,47 @@ describe('turn-end backstop', () => {
     expect((await end($, w))?.context?.[0]?.startsWith('The turn')).toBe(true)
   })
 
+  test('a reminder that waits behind results counts once', { plugins: [queue] }, async ($, on) => {
+    const w = world(on)
+    await say($, w, 'Fix the parser.')
+    await call($, { op: 'init', list: LIST })
+    await end($, w)
+    // A task that is closed meanwhile lets the count begin again.
+    await call($, { op: 'done' })
+    for (let i = 0; i < 3; i++) await result($, w)
+    await w.clock.advance(1000)
+    expect(w.prompts.at(-1)?.context?.[0]).toStartWith('The turn ended with open todo work')
+    await request($)
+    await end($, w)
+    await w.clock.advance(1000)
+    expect(w.prompts.at(-1)?.context?.[0]).toStartWith('Second and final reminder.')
+    expect(w.logs).toEqual([])
+  })
+
+  test('a reminder that waits goes when /todo closes the last task, and not before', { plugins: [queue] }, async ($, on) => {
+    const w = world(on)
+    await call($, { op: 'init', list: LIST })
+    for (const [args, reminders] of [['append More', 1], ['drop', 0]] as const) {
+      await say($, w, 'go on')
+      await end($, w)
+      const from = w.prompts.length
+      await command($, 'todo', args)
+      await w.clock.advance(1000)
+      expect(w.prompts.slice(from)).toHaveLength(reminders)
+    }
+  })
+
+  test('and only the reminder of the list goes then', { plugins: [queue] }, async ($, on) => {
+    const w = world(on)
+    await $.tool.call({ tool: 'mcp__oh-my-claude__create_goal', objective: 'x' })
+    await request($)
+    await end($, w)
+    await call($, { op: 'init', list: LIST })
+    await command($, 'todo', 'drop')
+    await w.clock.advance(1000)
+    expect(w.prompts.at(-1)?.text).toBe('Continue working toward the active goal.')
+  })
+
   test('not after a question, while a monitor watches, or with nothing open', async ($, on) => {
     const w = world(on)
     expect(await end($, w)).toBe(undefined)
@@ -341,12 +382,13 @@ describe('turn-end backstop', () => {
     await say($, w, 'stop, only answer', { turnId: 't' })
     expect(await end($, w)).toBe(undefined)
     // Their turn begins, and its own end decides again.
-    await request($)
-    expect(await end($, w, 'Stopped. What next?')).toBe(undefined)
+    await asksModel($, w, 'stop, only answer', 'theirs')
+    expect(await end($, w, 'Stopped. What next?', { turnId: 'theirs' })).toBe(undefined)
     // A prompt that a later request of the same turn takes in waits no more.
-    await say($, w, 'also C', { turnId: 't' })
-    await request($)
-    expect((await end($, w))?.text).toContain('Continue the open todo work')
+    await asksModel($, w, 'What next?', 'next')
+    await say($, w, 'also C', { turnId: 'next' })
+    await readsWords($, w, 'also C', 'next')
+    expect((await end($, w, 'Done.', { turnId: 'next' }))?.text).toContain('Continue the open todo work')
   })
 
   test('a goal holds it back, but not one of a part that was switched off', async ($, on) => {
@@ -407,6 +449,8 @@ describe('/todo', () => {
     }
     expect(w.read('TODO.md')).toBe('# Write\n- [x] Docs\n\n# Wrap Up\n- [-] Fix lint\n')
     expect(w.copied).toBe(w.read('TODO.md'))
+    w.hasClipboard = false
+    expect((await type($, 'copy')).text).toBe('Not copied: this app has no clipboard for it. /todo export writes a file')
     w.disk.set('/w/TODO.md', { text: '# Mine\nBuy milk\n', at: 0 })
     expect((await type($, 'export')).text).toContain('holds other text')
     expect((await type($, 'import')).text).toBe(

@@ -1,8 +1,25 @@
-import type { On, PromptChangeInput, PromptChangeOrigin, PromptEditInput, RenderSurface } from 'claude-code'
+import type { On, RenderSurface } from 'claude-code'
 import { describe, type Engine, expect, test } from 'claude-code/testing'
 import type { OpenQuestion } from '../types'
 import { answerText, countdown, isGate, parseQuestions } from '../hooks/ask-user'
-import { end, request, say, world } from './world'
+import {
+  asksModel,
+  band,
+  box,
+  command,
+  end,
+  ending,
+  OWN,
+  pressEsc,
+  promptBox,
+  refusing,
+  request,
+  result,
+  say,
+  stopper,
+  world,
+  write,
+} from './world'
 
 const MINUTE = 60_000
 const LIBRARY = {
@@ -20,6 +37,8 @@ const FEATURES = {
 const NAME = { header: 'Name', question: 'What is it called?', multiSelect: false }
 const ACCEPTED = 'Question accepted; the answer will arrive as a user message.'
 const GATED = 'No answer: do not take the action it gates. Keep that action pending and end the turn.'
+const missed = (id: string, minutes = 30) =>
+  `[Answer to question ${id}]\nThe user did not answer within ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.\nContinue the work to completion on your best judgment; do not ask this question again this turn.`
 
 function session(on: On, surfaces: RenderSurface[] = ['terminal'], settings?: object) {
   const w = world(on, settings ? { '.oh-my-claude/settings.jsonc': JSON.stringify(settings) } : {})
@@ -46,21 +65,21 @@ function session(on: On, surfaces: RenderSurface[] = ['terminal'], settings?: ob
   return { ...w, w, notes, rung, ask, sent }
 }
 
-const band = ($: Engine, surface: RenderSurface = 'terminal', isCollapsed = false) =>
-  $.ui.mount({
-    plugin: 'oh-my-claude',
-    surface,
-    component: 'AbovePrompt',
-    props: {
-      hasSurvey: false,
-      isCollapsed,
-      isWorking: false,
-      maxRows: 20,
-      bodyColumns: 100,
-      scroll: { offset: 0, bodyRows: 20 },
-      view: {},
-    },
+/** The questions that the plugin keeps. Claude Code puts them back when it takes a message back. */
+function keptQuestions(on: On): { now?: OpenQuestion[]; putBack?: OpenQuestion[] | undefined } {
+  const state: { now?: OpenQuestion[]; putBack?: OpenQuestion[] | undefined } = {}
+  on('state.set', { plugin: 'oh-my-claude', key: 'questions' }, (_$, e, next) => {
+    Object.assign(state, { now: e.value, putBack: undefined })
+    return next(e)
   })
+  on('state.get', { plugin: 'oh-my-claude', key: 'questions' }, async (_$, e, next) => {
+    const got = await next(e)
+    if (state.putBack === undefined) return got
+    return { value: { value: state.putBack, version: got.value?.version ?? 0 } } as never
+  })
+  return state
+}
+
 const slash = async ($: Engine, args: string) =>
   $.command.run({
     command: 'answer',
@@ -69,14 +88,8 @@ const slash = async ($: Engine, args: string) =>
     presentation: { isFullscreen: false, columns: 100 },
   })
 
-/** The kit raises the events of the prompt box, but its types leave them out. */
-type PromptBox = { edit(e: PromptEditInput): Promise<unknown>; change(e: PromptChangeInput): Promise<unknown> }
-const promptBox = ($: Engine) => $.prompt as Engine['prompt'] & PromptBox
 const begin = async ($: Engine, inputText: string) =>
   promptBox($).edit({ origin: { kind: 'composer' }, text: '', cursor: 0, start: 0, end: 0, inputText })
-/** The prompt box holds another text, and not because the person typed it. */
-const box = async ($: Engine, origin: PromptChangeOrigin, text: string) =>
-  promptBox($).change({ origin, text, cursor: text.length })
 /** The model reads what a message brought along. */
 const read = async ($: Engine, text: string) =>
   $.prompt.attachment({ type: 'hook_additional_context', text, origin: { kind: 'plugin', event: 'prompt.submit' } })
@@ -237,6 +250,54 @@ describe('the band', () => {
     await ui.unmount()
   })
 
+  test('takes own words in place of the one choice, and a number in place of the words', async ($, on) => {
+    const { ask, sent, clock } = session(on)
+    await ask($, [LIBRARY, NAME])
+    const ui = await band($)
+    for (const key of ['option-2', 'back']) await ui.press({ key })
+    await typeOwnWords(ui, 'moment', 'submit')
+    await ui.press({ key: 'done' })
+    await clock.settle()
+    expect(sent()).toEqual(['[Answer to question q1]\nLibrary: moment\nUnanswered: Name'])
+    await ask($, [LIBRARY])
+    await typeOwnWords(ui, 'moment', 'change')
+    await slash($, '1')
+    await clock.advance(100)
+    expect(sent()[1]).toBe('[Answer to question q2]\nLibrary: date-fns')
+    await ui.unmount()
+  })
+
+  test('sends what stands in the field beside the choices that are ticked', async ($, on) => {
+    const { ask, sent, clock } = session(on)
+    const ui = await band($)
+    const press = async (...keys: string[]) => {
+      for (const key of keys) await ui.press({ key })
+    }
+    const ways = [
+      async () => (await typeOwnWords(ui, 'and DST', 'change'), await press('option-1', 'done')),
+      async () => (await press('option-1'), await typeOwnWords(ui, ' and DST ', 'submit')),
+      async () => (await press('option-1'), await slash($, 'and DST')),
+      async () => (await typeOwnWords(ui, 'and DST', 'change'), await slash($, '1')),
+    ]
+    for (const [i, act] of ways.entries()) {
+      await ask($, [FEATURES])
+      await act()
+      await clock.advance(100)
+      expect(sent()).toHaveLength(i + 1)
+      expect(sent()[i]).toMatch(/\nFeatures: Timezones, and DST$/)
+    }
+    await ask($, [FEATURES, NAME])
+    await typeOwnWords(ui, 'and DST', 'change')
+    await press('option-1', 'done', 'back')
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('and DST')
+    await press('option-2', 'done', 'back')
+    await typeOwnWords(ui, '', 'change')
+    await press('done', 'done')
+    await clock.settle()
+    expect(sent().at(-1)).toMatch(/\nFeatures: Timezones, Locales\nUnanswered: Name$/)
+    await ui.unmount()
+  })
+
   test('keeps the order of several questions and moves on with a button', async ($, on) => {
     const { ask, sent, clock } = session(on)
     await ask($, [LIBRARY])
@@ -307,6 +368,20 @@ describe('the answer', () => {
     await end($, w)
     await ui.press({ key: 'option-1' })
     expect(ways.length).toBe(2)
+    // After Esc Claude Code lets nothing of a plugin into the turn that runs. The person's press on an answer starts one,
+    // but to skip a question is no word on how to go on.
+    for (const [key, count] of [['option-1', 1], ['skip', 0]] as const) {
+      await request($)
+      await ask($, [LIBRARY])
+      await end($, w)
+      await request($)
+      await say($, w, 'use b.ts', { turnId: 't' })
+      await pressEsc($)
+      await request($)
+      ways.length = 0
+      await ui.press({ key })
+      expect(ways.length).toBe(count)
+    }
     await ui.unmount()
   })
 
@@ -325,6 +400,22 @@ describe('the answer', () => {
     await begin($, text)
     return say($, w, text, more)
   }
+
+  test('is kept too when a hook refuses it after Claude Code has taken it from the command', async ($, on) => {
+    const { ask, w, notes } = session(on)
+    const answer = '[Answer to question q1]\nName: b.txt'
+    await ask($, [NAME])
+    await slash($, 'b.txt')
+    await w.clock.advance(100)
+    Object.assign(w, { refused: answer, reason: 'operation blocked by hook:\n[ticket.sh]: no ticket is named\n' })
+    // Now it leaves the queue.
+    await say($, w, answer, { origin: { kind: 'plugin', name: 'oh-my-claude', asUser: true } })
+    // The answer is kept once, and nothing is kept of a message that the same hook refuses.
+    w.refused = 'use b.ts'
+    await say($, w, 'use b.ts')
+    expect(notes).toEqual([answer])
+    expect(w.logs.at(-1)).toBe('Your answer reaches the agent with your next message: operation blocked by hook')
+  })
 
   test('is what the person types while they see the question', async ($, on) => {
     const { ask, w } = session(on)
@@ -367,6 +458,7 @@ describe('the answer', () => {
 
   test('comes back with a message that is refused or taken back', async ($, on) => {
     on('prompt.submit', { text: 'refused' }, () => ({ drop: 'blocked by a hook' }))
+    const state = keptQuestions(on)
     const { ask, w, sent, clock } = session(on, ['terminal'], { askUser: { timeoutMinutes: 1 } })
     await ask($, [{ ...NAME, header: 'Approval' }])
     const ui = await band($)
@@ -375,25 +467,45 @@ describe('the answer', () => {
     expect(await isOpen()).toBe(true)
     await message($, w, 'yes, go on')
     expect(await isOpen()).toBe(false)
-    await box($, { kind: 'engine' }, '')
-    expect(await isOpen()).toBe(false)
-    await box($, { kind: 'engine' }, 'yes, go on')
+    for (const other of ['', 'see @yes, go on.txt ']) {
+      await box($, { kind: 'engine' }, other)
+      expect(await isOpen()).toBe(false)
+    }
+    await box($, { kind: 'engine' }, 'yes, go on\nand what I had begun')
     expect(await isOpen()).toBe(true)
     const context = await say($, w, 'yes, but later')
     expect(context).toContain(`[Answer to question q1]\n${REPLIED}`)
+    const before = state.now
     await read($, context)
     await box($, { kind: 'engine' }, 'yes, but later')
     expect(await isOpen()).toBe(false)
+    // Esc before the first word of the reply: Claude Code puts the question back together with the message.
+    state.putBack = before
+    await box($, { kind: 'engine' }, 'yes, but later')
+    const again = await say($, w, 'yes, but later')
+    expect(again).toContain(`[Answer to question q1]\n${REPLIED}`)
+    await read($, again)
     await clock.advance(MINUTE + 100)
     expect(sent()).toEqual([])
+    // It has its time again, also when the person writes no more.
+    state.putBack = before
+    await box($, { kind: 'engine' }, 'yes, but later')
+    await clock.advance(MINUTE - 1000)
+    expect(sent()).toEqual([])
+    await clock.advance(1100)
+    expect(sent()[0]).toContain('The user did not answer within 1 minute.')
+    // Tab completes a file name in the reply to the next question.
+    await say($, w, 'go on')
+    await ask($, [LIBRARY])
+    expect(await ui.find({ type: 'Text', text: /^Library - / })).toBeDefined()
+    await begin($, 's')
+    await box($, { kind: 'engine' }, 'see @notes.txt ')
+    expect(await say($, w, 'see @notes.txt')).toContain(`[Answer to question q2]\n${REPLIED}`)
     await ui.unmount()
   })
 })
 
 describe('the time limit', () => {
-  const missed = (id: string, minutes = 30) =>
-    `[Answer to question ${id}]\nThe user did not answer within ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.\nContinue the work to completion on your best judgment; do not ask this question again this turn.`
-
   test('ends a question after 30 idle minutes, and nothing more is asked in that turn', async ($, on) => {
     const { ask, sent, clock, w } = session(on)
     await ask($, [LIBRARY])
@@ -424,6 +536,15 @@ describe('the time limit', () => {
     expect(sent()[0]).toContain('within 120 minutes.\nBefore going idle the user had selected: Features: Timezones')
   })
 
+  test('runs on over a message that does not answer the question', async ($, on) => {
+    const { ask, w, clock, sent } = session(on)
+    await ask($, [LIBRARY])
+    await clock.advance(20 * MINUTE)
+    await say($, w, 'what do the others use?', { wait: true })
+    await clock.advance(10 * MINUTE)
+    expect(sent()).toEqual([missed('q1', 30)])
+  })
+
   test('starts again with each key in the field, and keeps the words', async ($, on) => {
     const { ask, sent, clock } = session(on, ['terminal'], { askUser: { timeoutMinutes: 1 } })
     await ask($, [FEATURES, NAME])
@@ -434,7 +555,7 @@ describe('the time limit', () => {
     await clock.advance(40_000)
     expect(sent()).toEqual([])
     await clock.advance(20_100)
-    expect(sent()[0]).toContain('had selected: Features: acme 2\nUnanswered: Name')
+    expect(sent()[0]).toContain('had selected: Features: Timezones, acme 2\nUnanswered: Name')
     await ui.unmount()
   })
 
@@ -454,6 +575,29 @@ describe('the time limit', () => {
     await clock.advance(30 * MINUTE)
     expect(sent()).toEqual([])
     expect(notes).toEqual([missed('q1')])
+    await say($, w, 'go on')
+    await ask($, [LIBRARY])
+    await clock.advance(30 * MINUTE + 100)
+    await say($, w, 'use dayjs', { turnId: 't' })
+    await end($, w, '', { reason: 'aborted', isAborted: true })
+    await ask($, [LIBRARY])
+    await clock.advance(30 * MINUTE + 100)
+    expect(sent()).toEqual([missed('q2'), missed('q3')])
+  })
+
+  test('starts none after a no, and does not end the wait for the person', { plugins: [stopper] }, async ($, on) => {
+    const { ask, sent, notes, clock, w } = session(on)
+    refusing(on)
+    await $.tool.call({ tool: 'mcp__oh-my-claude__todo', op: 'init', items: ['Write', 'Check'] })
+    await request($)
+    await ask($, [LIBRARY])
+    await write($, w)
+    await end($, w)
+    await result($, w)
+    await clock.advance(30 * MINUTE + 100)
+    expect(notes).toEqual([missed('q1')])
+    await result($, w)
+    expect(sent()).toEqual([])
   })
 
   test('waits after a restart until the work goes on', async ($, on) => {
@@ -521,17 +665,216 @@ describe('the automatic turns', () => {
     expect(await end($, w)).toBe(undefined)
   })
 
-  test('who stops the turn that asked takes the question back', async ($, on) => {
-    const { ask, w, clock, sent, notes } = session(on)
+  test('a question that a rewind brings back holds back the list, and has its full time again', async ($, on) => {
+    const state = keptQuestions(on)
+    const { ask, w, clock, sent } = session(on, ['terminal'], { askUser: { timeoutMinutes: 2 } })
+    await say($, w, 'go')
+    await plan($)
     await ask($, [LIBRARY])
-    await end($, w)
     await ask($, [NAME])
-    await end($, w, '', { reason: 'aborted', isAborted: true })
-    expect((await slash($, '')).text).toContain('Library - ')
-    expect((await slash($, '')).text).not.toContain('Name')
-    await clock.advance(30 * MINUTE)
-    expect([sent(), notes]).toEqual([[], [missedText]])
+    const before = state.now
+    await slash($, '1')
+    await clock.advance(MINUTE)
+    await request($)
+    // One of them is over by then, and one still runs.
+    state.putBack = before
+    await say($, w, 'and what else')
+    await request($)
+    expect(await end($, w)).toBe(undefined)
+    await clock.advance(1.5 * MINUTE)
+    expect(sent()).toHaveLength(1)
+    await clock.advance(MINUTE)
+    expect(sent().slice(1)).toEqual([missed('q1', 2), missed('q2', 2)])
   })
-  const missedText =
-    '[Answer to question q1]\nThe user did not answer within 30 minutes.\nContinue the work to completion on your best judgment; do not ask this question again this turn.'
+
+  test('one that /resume brings back holds it back too, and its time runs', async ($, on) => {
+    const state = keptQuestions(on)
+    const { ask, w, clock, sent } = session(on, ['terminal'], { askUser: { timeoutMinutes: 2 } })
+    await say($, w, 'go')
+    await plan($)
+    await ask($, [LIBRARY])
+    const before = state.now
+    // Another conversation stands in its place for a while.
+    state.putBack = []
+    await say($, w, 'hello')
+    state.putBack = before
+    await say($, w, 'and what else')
+    await request($)
+    expect(await end($, w)).toBe(undefined)
+    await clock.advance(2 * MINUTE)
+    expect(sent()).toHaveLength(1)
+    expect(sent()[0]).toContain('The user did not answer within 2 minutes.')
+  })
+
+  test('an answer after a no sets the work going again', { plugins: [stopper] }, async ($, on) => {
+    const { ask, w, clock } = session(on)
+    refusing(on)
+    await request($)
+    await plan($)
+    await ask($, [LIBRARY])
+    await write($, w)
+    await end($, w)
+    await slash($, '1')
+    await clock.advance(100)
+    await request($)
+    expect((await end($, w))?.text).toContain('Continue the open todo work')
+  })
+
+  const status = async ($: Engine) =>
+    JSON.parse(String((await $.tool.call({ tool: 'mcp__oh-my-claude__get_goal' })).result)).goal.status
+
+  test('an answer wakes a goal that a no stopped, and a question that is skipped does not', { plugins: [stopper] }, async ($, on) => {
+    const { ask, w, clock, sent, notes } = session(on)
+    refusing(on)
+    await request($)
+    await $.tool.call({ tool: 'mcp__oh-my-claude__create_goal', objective: 'ship' })
+    await ask($, [LIBRARY])
+    await ask($, [NAME])
+    await write($, w)
+    await end($, w)
+    await slash($, 'skip')
+    await clock.advance(100)
+    expect([await status($), sent()]).toEqual(['paused', []])
+    expect(notes).toEqual(['[Answer to question q1]\nThe user dismissed the question.'])
+    expect(w.logs.at(-1)).toBe('That you skipped a question reaches the agent with your next message: nothing starts by itself until then')
+    expect(await result($, w)).toBe(undefined)
+    await slash($, 'acme')
+    await clock.advance(100)
+    expect(await status($)).toBe('active')
+    await request($)
+    expect((await end($, w))?.text).toBe('Continue working toward the active goal.')
+  })
+
+  test('to skip a question that decides about an action does not wake the goal, whatever is ticked', { plugins: [stopper] }, async ($, on) => {
+    const { ask, w, clock, sent } = session(on)
+    refusing(on)
+    await request($)
+    await $.tool.call({ tool: 'mcp__oh-my-claude__create_goal', objective: 'ship' })
+    await ask($, [FEATURES], { required: true })
+    await write($, w)
+    await end($, w)
+    const ui = await band($)
+    await ui.press({ key: 'option-1' })
+    await ui.press({ key: 'skip' })
+    await clock.advance(100)
+    expect([await status($), sent()]).toEqual(['paused', []])
+    await ui.unmount()
+  })
+
+  test('a question that is skipped after a no is told in a turn that runs anyway', { plugins: [stopper] }, async ($, on) => {
+    const { ask, w, clock, sent } = session(on)
+    refusing(on)
+    await request($)
+    await ask($, [LIBRARY])
+    await write($, w)
+    await end($, w)
+    await say($, w, 'An agent has finished.', { origin: { kind: 'task-notification' } })
+    await request($)
+    await slash($, 'skip')
+    await clock.advance(100)
+    expect(sent()).toEqual(['[Answer to question q1]\nThe user dismissed the question.'])
+  })
+
+  test('to answer part of a question and skip the rest is how to go on', { plugins: [stopper] }, async ($, on) => {
+    const { ask, w, clock, sent } = session(on)
+    refusing(on)
+    await request($)
+    await plan($)
+    await ask($, [LIBRARY, NAME])
+    await write($, w)
+    await end($, w)
+    await slash($, '1')
+    await slash($, 'skip')
+    await clock.advance(100)
+    expect(sent()[0]).toContain('The user cancelled the question after answering part of it.\nLibrary: date-fns')
+    await request($)
+    expect((await end($, w))?.text).toContain('Continue the open todo work')
+  })
+
+  test('an answer begins its turn, also when a late text of the plugin has joined it in the queue', async ($, on) => {
+    const { ask, w, clock } = session(on)
+    const ended = ending(on)
+    await ask($, [LIBRARY])
+    await request($)
+    await slash($, '1')
+    await clock.advance(100)
+    await command($, 'stop-continuation')
+    // Claude Code names only the last text that a turn begins with.
+    expect(await asksModel($, w, OWN, 'both')).toBe(true)
+    expect(await asksModel($, w, OWN, 'late')).toBe(false)
+    expect(ended).toEqual(['late'])
+  })
+
+  const PASTE = '<pasted_content id="1">\nb.ts\n</pasted_content>'
+  for (const [what, words, pasted, shown] of [
+    ['message', 'use b.ts', '', 'use b.ts'],
+    ['long paste', `see ${PASTE} please`, 'see [Pasted text #1 +11 lines]', 'see [Pasted text #1 +11 lines] please'],
+    ['long line', PASTE, '[Pasted text #1]', '[Pasted text #1]'],
+  ] as const)
+    test(`a ${what} typed over the turn counts for nothing once it was taken back`, { plugins: [stopper] }, async ($, on) => {
+      const { w } = session(on)
+      refusing(on)
+      await plan($)
+      const typeOver = async () => {
+        await request($)
+        await box($, { kind: 'engine' }, pasted)
+        await say($, w, words, { turnId: 't' })
+        await box($, { kind: 'engine' }, shown)
+      }
+      await typeOver()
+      expect((await end($, w))?.text).toContain('Continue the open todo work')
+      await typeOver()
+      await write($, w)
+      await end($, w)
+      expect(await result($, w)).toBe(undefined)
+    })
+
+  for (const [words, other] of [
+    ['use b.ts', '[Pasted text #1 +11 lines]'],
+    [PASTE, '[Pasted text #10 +11 lines]'],
+    // Tab has completed a file name.
+    ['ok', 'look at @notebooks.txt '],
+    // The message is an image without a word.
+    ['', 'look at\n\n@notebooks.txt '],
+  ] as const)
+    test(`a text that is not the message takes none back: "${words}"`, async ($, on) => {
+      const { w } = session(on)
+      await plan($)
+      await request($)
+      await box($, { kind: 'engine' }, '[Pasted text #1 +11 lines]')
+      await say($, w, words, { turnId: 't' })
+      await box($, { kind: 'engine' }, other)
+      expect(await end($, w)).toBe(undefined)
+    })
+
+  for (const isEsc of [true, false])
+    test(`${isEsc ? 'Esc' : 'another plugin'} that stops the turn that asked takes the question back`, async ($, on) => {
+      const { ask, w, clock, sent, notes } = session(on)
+      await request($)
+      await ask($, [LIBRARY])
+      await end($, w)
+      await request($)
+      await ask($, [NAME])
+      await request($)
+      await ask($, [FEATURES])
+      if (isEsc) await pressEsc($)
+      await end($, w, '', { reason: 'aborted', isAborted: true })
+      expect((await slash($, '')).text).toContain('Library - ')
+      expect((await slash($, '')).text).not.toMatch(/Name|Features/)
+      await clock.advance(30 * MINUTE)
+      expect([sent(), notes]).toEqual([[], [missed('q1')]])
+    })
+
+  test('a question that Esc took back holds up no goal', async ($, on) => {
+    const { ask, w } = session(on)
+    on('ui.toast', () => ({ value: undefined }))
+    await $.tool.call({ tool: 'mcp__oh-my-claude__create_goal', objective: 'x' })
+    await request($)
+    await ask($, [LIBRARY])
+    await pressEsc($)
+    await end($, w, '', { reason: 'aborted', isAborted: true })
+    // Nothing of a `!` command but its output reaches the plugin.
+    await asksModel($, w, '<bash-stdout>done</bash-stdout><bash-stderr></bash-stderr>', 'bash')
+    expect(await end($, w, 'Read.', { turnId: 'bash' })).toBeDefined()
+  })
 })

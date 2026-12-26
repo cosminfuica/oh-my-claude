@@ -14,10 +14,11 @@ const SWITCH = {
 } as const
 const PROMPT = { text: 'hi', wait: false, origin: { kind: 'composer' } } as const
 
-function notes(on: On, settings = '{}') {
+function notes(on: On, settings = '{}', model = () => 'claude-opus-4-8') {
   const seen: string[] = []
   mock.env(on, { HOME: '/home/me' })
   on('session.root', () => ({ value: '/w' }))
+  on('session.model', () => ({ value: model() }))
   on('fs.stat', () => ({ deny: 'failed: ENOENT' }))
   on('fs.read', ($, e) => (e.path === '/w/.oh-my-claude/settings.jsonc' ? { value: settings } : { deny: 'ENOENT' }))
   on('classic.PostModelSwitch', () => ({}))
@@ -47,6 +48,30 @@ test('an automatic switch from Fable brings the full note once, then reminders, 
   expect(seen[3]).toBe('')
   expect(seen[4]).toBe(seen[2])
   expect(seen[5]).toBe('')
+})
+
+for (const chosen of ['claude-fable-5-2', 'claude-sonnet-5-6'])
+  test(`a session that is resumed on ${chosen} is on no fallback, although no switch is reported`, async ($, on) => {
+    let model = 'claude-opus-4-8'
+    const seen = notes(on, '{}', () => model)
+    await $.classic.PostModelSwitch(SWITCH)
+    await $.prompt.submit(PROMPT)
+    model = chosen
+    await $.prompt.submit(PROMPT)
+    model = 'claude-opus-4-8'
+    await $.prompt.submit(PROMPT)
+    expect(seen.map((text) => text !== '')).toEqual([true, false, false])
+  })
+
+test('a second automatic switch does not end the reminders', async ($, on) => {
+  let model = 'claude-opus-5'
+  const seen = notes(on, '{}', () => model)
+  await $.classic.PostModelSwitch({ ...SWITCH, to_model: model })
+  await $.prompt.submit(PROMPT)
+  model = 'claude-opus-4-8'
+  await $.classic.PostModelSwitch({ ...SWITCH, from_model: 'claude-opus-5', to_model: model })
+  await $.prompt.submit(PROMPT)
+  expect(seen[1]).toContain('after the automatic switch from claude-fable-5-2.')
 })
 
 test('a model the person picks, and an automatic switch between other models, bring no note', async ($, on) => {

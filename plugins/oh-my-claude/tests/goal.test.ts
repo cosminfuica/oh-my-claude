@@ -1,8 +1,8 @@
-import type { On, SessionMessage, SessionRateLimit } from 'claude-code'
+import type { On, RenderSurface, SessionMessage, SessionRateLimit } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { CUT_OFF_TEXT, cutObjective, elapsedText, stallText } from '../hooks/goal-text'
-import { end, request, say, world } from './world'
+import { asksModel, box, end, pressEsc, refusing, request, result, say, stopper, world, write } from './world'
 
 const call = ($: Engine, name: string, input: object = {}) =>
   $.tool.call({ tool: `mcp__oh-my-claude__${name}`, ...input })
@@ -31,22 +31,29 @@ function goalWorld(on: On, files: Record<string, string> = {}, env: Record<strin
   const session = mock.session(on)
   const state = Object.assign(w, {
     asked: [] as string[],
-    choice: 'Cancel',
+    /** What the line below the prompt box said about the goal, empty once it was taken away. */
+    bar: [] as string[],
+    choice: 'Cancel' as string | Promise<string>,
+    surfaces: ['terminal'] as RenderSurface[],
     limits: [] as SessionRateLimit[],
     textAheadOfTimerPrompt: () => {
       const block = session.appended().at(-1)?.message.content[0]
       return block?.type === 'text' ? String(block.text) : undefined
     },
   })
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_$, { place, text, isRemoval }) => {
+    if (place === 'bar') state.bar.push(isRemoval ? '' : text)
+    return { value: undefined }
+  })
+  on('session.surfaces', () => ({ value: state.surfaces }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1 }, rateLimits: state.limits } }))
   on('command.run', { command: 'goal' }, () => ({ text: 'No goal set' }))
   on('classic.StopFailure', () => ({}))
   on('classic.SessionStart', () => ({}))
-  on('tool.call', { tool: 'AskUserQuestion' }, (_$, e) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_$, e) => {
     const question = (e as { questions?: { question: string }[] }).questions?.[0]?.question ?? ''
     state.asked.push(question)
-    return { result: { questions: [], answers: { [question]: state.choice } } }
+    return { result: { questions: [], answers: { [question]: await state.choice } } }
   })
   return state
 }
@@ -140,18 +147,20 @@ test('the goal goes on at once after the model’s turn, and gives the person ti
   expect(w.prompts.at(-1)?.text).toBe('and another')
 })
 
-test('what the closing turn still costs is counted', async ($, on) => {
-  const w = goalWorld(on)
-  w.usage = { model: 'm', input_tokens: 1, output_tokens: 2, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
-  await call($, 'create_goal', { objective: 'x' })
-  await call($, 'update_goal', { status: 'complete' })
-  await request($)
-  await w.clock.advance(4000)
-  await end($, w)
-  await request($)
-  await w.clock.advance(60_000)
-  expect(await goal($)).toMatchObject({ status: 'complete', tokensUsed: 3, timeUsedSeconds: 4 })
-})
+for (const isEsc of [false, true])
+  test(`what the closing turn still costs is counted${isEsc ? ', also when Esc ends it' : ''}`, async ($, on) => {
+    const w = goalWorld(on)
+    w.usage = { model: 'm', input_tokens: 1, output_tokens: 2, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+    await call($, 'create_goal', { objective: 'x' })
+    await call($, 'update_goal', { status: 'complete' })
+    await request($)
+    await w.clock.advance(4000)
+    if (isEsc) await pressEsc($)
+    await end($, w, '', isEsc ? { reason: 'aborted', isAborted: true } : {})
+    await request($)
+    await w.clock.advance(60_000)
+    expect(await goal($)).toMatchObject({ status: 'complete', tokensUsed: 3, timeUsedSeconds: 4 })
+  })
 
 test('a goal that follows a closed one in the same turn keeps its own time', async ($, on) => {
   const w = goalWorld(on)
@@ -254,30 +263,66 @@ describe('the guards', () => {
   })
 })
 
-/** The person says no to a Write, as Claude Code tells the model: with words it goes on with those. */
-const NO = `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).`
-const NO_WORDS = `${NO} STOP what you are doing and wait for the user to tell you how to proceed.`
-const refusing = (on: On, text: string) =>
-  on('tool.call', { tool: 'Write' }, () => ({ result: text, text, isError: true }) as never)
-const write = ($: Engine, more: object = {}) => $.tool.call({ tool: 'Write', file_path: '/w/a', content: 'x', ...more })
-
 test('a goal goes on after a no with words', async ($, on) => {
   const w = goalWorld(on)
-  refusing(on, `${NO} To tell you how to proceed, the user said:\nuse b.ts`)
+  refusing(on, 'To tell you how to proceed, the user said:\nuse b.ts')
   await call($, 'create_goal', { objective: 'x' })
-  await write($)
+  await request($)
+  await write($, w)
   expect(await end($, w)).toBeDefined()
 })
 
-test('a goal goes on after a no to an agent, and after one that the model could answer', async ($, on) => {
+test('a goal goes on after a no to an agent, and after one that the model could answer', { plugins: [stopper] }, async ($, on) => {
   const w = goalWorld(on)
-  refusing(on, NO_WORDS)
+  refusing(on)
   await call($, 'create_goal', { objective: 'x' })
-  await write($, { agentId: 'agent-1' })
-  expect(await end($, w, 'One.')).toBeDefined()
-  await write($)
   await request($)
+  await write($, w, { agentId: 'agent-1' })
+  expect(await end($, w, 'One.')).toBeDefined()
+  await request($)
+  await write($, w)
+  // The same turn asks the model once more.
+  await asksModel($, w, '', 't', 1)
   expect(await end($, w, 'Two.')).toBeDefined()
+})
+
+describe('a call that is stopped before it has answered', () => {
+  /** A Write is at work with the goal, and its call is stopped. Answers how it ends after all. */
+  async function stopped($: Engine, on: On) {
+    const w = goalWorld(on)
+    let finish = () => {}
+    on('tool.call', { tool: 'Write' }, () => new Promise((done) => (finish = () => done({ result: 'Done.', text: 'Done.' } as never))))
+    await call($, 'create_goal', { objective: 'x' })
+    await request($)
+    await write($, w)
+    return { w, finish: () => finish() }
+  }
+
+  test('holds the goal when no answer comes, as with a hook of another plugin that works on', { plugins: [stopper] }, async ($, on) => {
+    const { w, finish } = await stopped($, on)
+    expect(await end($, w)).toBe(undefined)
+    finish()
+  })
+
+  test('says nothing about a later turn in which it answers', { plugins: [stopper] }, async ($, on) => {
+    const { w, finish } = await stopped($, on)
+    await end($, w, '', { reason: 'aborted', isAborted: true })
+    await say($, w, 'use b.ts')
+    await asksModel($, w, 'use b.ts', 'theirs')
+    await end($, w, 'Done.', { turnId: 'theirs' })
+    finish()
+    await w.clock.advance(GRACE)
+    expect(w.prompts.at(-1)?.text).toBe('Continue working toward the active goal.')
+  })
+
+  // Claude Code drops the calls of a reply that its safety check stops, and asks again. A command answers only then.
+  test('says nothing about its own turn once that has asked again', { plugins: [stopper] }, async ($, on) => {
+    const { w, finish } = await stopped($, on)
+    await asksModel($, w, '', 't', 1)
+    finish()
+    await w.clock.settle()
+    expect(await end($, w)).toBeDefined()
+  })
 })
 
 describe('what stops a goal, and what wakes it', () => {
@@ -292,11 +337,46 @@ describe('what stops a goal, and what wakes it', () => {
       'blocked',
     ],
     ['/goal pause', ($) => type($, 'goal', 'pause'), 'paused', 'paused'],
-    ['Esc', ($, w) => end($, w, '', { reason: 'aborted', isAborted: true }), 'paused', 'active'],
+    [
+      'Esc',
+      async ($, w) => {
+        await pressEsc($)
+        expect((await goal($)).status).toBe('paused')
+        await end($, w, '', { reason: 'aborted', isAborted: true })
+      },
+      'paused',
+      'active',
+    ],
+    ['Stop in an app while no turn runs', ($) => pressEsc($, false), 'paused', 'active'],
+    [
+      'Esc over a turn that was typed over',
+      async ($, w) => {
+        await say($, w, 'use b.ts', { turnId: 't' })
+        await pressEsc($)
+        await end($, w, '', { reason: 'aborted', isAborted: true })
+        // Their words have a turn, and Claude Code would start none for the goal after it.
+        await request($)
+        expect(await end($, w)).toBe(undefined)
+      },
+      'paused',
+      'active',
+    ],
+    [
+      'another plugin that ends the turn',
+      async ($, w) => {
+        await request($)
+        await end($, w, '', { reason: 'aborted', isAborted: true })
+      },
+      'paused',
+      'active',
+    ],
     [
       'a no to a tool call',
       async ($, w) => {
-        await write($)
+        await request($)
+        await write($, w)
+        // The end of an agent is not the end of that turn.
+        await end($, w, '', { agentId: 'agent-1' })
         expect(await end($, w, '')).toBe(undefined)
       },
       'paused',
@@ -306,9 +386,9 @@ describe('what stops a goal, and what wakes it', () => {
     ['a rejected login', ($, w) => fail($, w, 'authentication_failed'), 'blocked', 'active'],
   ]
   for (const [name, stop, before, after] of table)
-    test(name, async ($, on) => {
+    test(name, { plugins: [stopper] }, async ($, on) => {
       const w = goalWorld(on)
-      refusing(on, NO_WORDS)
+      refusing(on)
       await call($, 'create_goal', { objective: 'x' })
       await stop($, w)
       expect((await goal($)).status).toBe(before)
@@ -320,6 +400,128 @@ describe('what stops a goal, and what wakes it', () => {
       await type($, 'goal', 'resume')
       expect((await goal($)).status).toBe('active')
     })
+})
+
+// Claude Code starts nothing for a plugin after Esc until the person sends something, and a choice in a dialog does not count.
+for (const [name, stop, status] of [
+  ['wakes the goal after a no, as a message does', ($, w) => write($, w), 'active'],
+  ['does not wake it after Esc', ($) => pressEsc($), 'paused'],
+  ['does not wake it after Esc and a no', async ($, w) => (await pressEsc($), await request($), write($, w)), 'paused'],
+  [
+    'does not wake it after a no and Esc in the next turn',
+    async ($, w) => (await write($, w), await end($, w), await request($), pressEsc($)),
+    'paused',
+  ],
+  [
+    'does not wake it after Claude Code refused its turn',
+    async ($, w) => (Object.assign(w, { refused: 'Continue working toward the active goal.' }), await end($, w), request($)),
+    'paused',
+  ],
+  [
+    'does not wake it after Esc and words over the next turn that the person took back',
+    async ($, w) => {
+      await pressEsc($)
+      await request($)
+      await say($, w, 'use b.ts', { turnId: 't' })
+      await box($, { kind: 'engine' }, 'use b.ts')
+    },
+    'paused',
+  ],
+  [
+    'does not wake it after Esc, words over the next turn, a no in it and the words taken back',
+    async ($, w) => {
+      await pressEsc($)
+      await request($)
+      await say($, w, 'use b.ts', { turnId: 't' })
+      await write($, w)
+      await end($, w)
+      await box($, { kind: 'engine' }, 'use b.ts')
+    },
+    'paused',
+  ],
+  [
+    'does not wake it after a no and words that Esc took back',
+    async ($, w) => {
+      await write($, w)
+      await end($, w)
+      await say($, w, 'use b.ts')
+      await pressEsc($)
+      await box($, { kind: 'engine' }, 'use b.ts')
+    },
+    'paused',
+  ],
+  [
+    'does not wake it after Esc and words that a hook refused',
+    async ($, w) => (await pressEsc($), Object.assign(w, { refused: 'use b.ts' }), say($, w, 'use b.ts')),
+    'paused',
+  ],
+] as [string, ($: Engine, w: ReturnType<typeof goalWorld>) => Promise<unknown>, string][])
+  test(`an answer to a question of Claude ${name}`, { plugins: [stopper] }, async ($, on) => {
+    on('prompt.change', (_$, { text }) => ({ text }))
+    const w = goalWorld(on)
+    refusing(on)
+    const text = 'Your questions have been answered: "Which one?"="A".'
+    // The text alone tells, whatever the tool.
+    on('tool.call', { tool: 'Edit' }, () => ({ result: text, text }) as never)
+    await call($, 'create_goal', { objective: 'x' })
+    await request($)
+    await stop($, w)
+    await end($, w)
+    await request($)
+    await $.tool.call({ tool: 'Edit', file_path: '/w/a', old_string: 'x', new_string: 'y' })
+    expect((await goal($)).status).toBe(status)
+    expect((await end($, w)) !== undefined).toBe(status === 'active')
+  })
+
+test('the output of a `!` command wakes a goal that Esc stopped, as a message does', async ($, on) => {
+  const w = goalWorld(on)
+  await call($, 'create_goal', { objective: 'x' })
+  await request($)
+  await pressEsc($)
+  await asksModel($, w, '<bash-stdout>done</bash-stdout><bash-stderr></bash-stderr>', 'bash')
+  expect((await goal($)).status).toBe('active')
+  expect(await end($, w, 'Read.', { turnId: 'bash' })).toBeDefined()
+})
+
+test('/goal resume after Esc starts a turn, also before that turn is told to be over', async ($, on) => {
+  const w = goalWorld(on)
+  await call($, 'create_goal', { objective: 'x' })
+  await request($)
+  await pressEsc($)
+  await type($, 'goal', 'resume')
+  await end($, w, '', { reason: 'aborted', isAborted: true })
+  await w.clock.advance(300)
+  expect(w.prompts.at(-1)?.text).toBe('Continue working toward the active goal.')
+})
+
+for (const act of ['Esc', '/goal pause', '/goal clear', '/stop-continuation', '/stop-all', 'a message'])
+  test(`the bar says no more that the goal goes on after ${act}`, async ($, on) => {
+    const w = goalWorld(on)
+    on('tool.call', { tool: 'CronList' }, () => ({ result: { jobs: [] } }) as never)
+    await call($, 'create_goal', { objective: 'x' })
+    await say($, w, 'go on')
+    await request($)
+    await end($, w)
+    expect(w.bar.at(-1)).toBe('goal resumes in 10s')
+    if (act === 'Esc') await pressEsc($)
+    else if (act === 'a message') await say($, w, 'use b.ts')
+    else await type($, ...(act.slice(1).split(' ') as [string, string?]))
+    expect(w.bar.at(-1)).toBe('')
+  })
+
+test('after a no, /goal resume sets off more than one turn', { plugins: [stopper] }, async ($, on) => {
+  const w = goalWorld(on)
+  refusing(on)
+  await call($, 'create_goal', { objective: 'x' })
+  await request($)
+  await write($, w)
+  expect(await end($, w)).toBe(undefined)
+  expect(await result($, w)).toBe(undefined)
+  await type($, 'goal', 'resume')
+  await w.clock.advance(1000)
+  expect(w.prompts.at(-1)?.origin.kind).toBe('plugin')
+  await request($)
+  expect(await end($, w, 'More.')).toBeDefined()
 })
 
 type Failure = 'server_error' | 'rate_limit' | 'authentication_failed' | 'invalid_request'
@@ -348,6 +550,16 @@ test('a failed turn is tried again at once, then more and more slowly, and not f
   await fail($, w, 'server_error')
   await w.clock.advance(1_800_000)
   expect(w.logs.at(-1)).toBe('Goal continuation blocked: continuation cap reached. Send any message to resume.')
+})
+
+test('the turn of a result does not wake a goal that an error stopped', async ($, on) => {
+  const w = goalWorld(on)
+  await call($, 'create_goal', { objective: 'x' })
+  await fail($, w, 'authentication_failed')
+  await result($, w)
+  expect((await goal($)).status).toBe('blocked')
+  await say($, w, 'I am signed in')
+  expect((await goal($)).status).toBe('active')
 })
 
 describe('a usage limit', () => {
@@ -449,6 +661,7 @@ describe('a prompt that is refused does not hold the goal up', () => {
       await end($, w, 'Sure.')
       await say($, w, text, more)
       expect(w.prompts).toHaveLength(1)
+      expect(w.bar.at(-1)).toBe('goal resumes in 10s')
       await w.clock.advance(GRACE)
       expect(w.prompts).toHaveLength(2)
       // Typed over the turn that runs.
@@ -469,6 +682,8 @@ test('no turn waits behind a dialog or a compaction, where nothing could take it
   w.status = 'busy'
   await w.clock.advance(4 * GRACE)
   expect(w.prompts).toHaveLength(1)
+  // Nobody knows for how long.
+  expect(w.bar.filter(Boolean)).toEqual(['goal resumes in 10s'])
   w.status = 'idle'
   await w.clock.advance(GRACE)
   expect(w.prompts).toHaveLength(2)
@@ -624,11 +839,16 @@ test('a resumed session asks before the goal goes on', async ($, on) => {
   await resume()
   expect(w.asked).toEqual([])
   await call($, 'create_goal', { objective: 'x' })
-  await resume()
-  expect(w.asked).toEqual(['Resume paused goal?\nGoal: x'])
-  expect((await goal($)).status).toBe('paused')
-  await say($, w, 'hello')
-  expect((await goal($)).status).toBe('paused')
+  // Leave stopped means the same for a goal at work and for one that Esc had stopped.
+  for (const leave of [() => pressEsc($), async () => {}]) {
+    await type($, 'goal', 'resume')
+    await leave()
+    await resume()
+    expect(w.asked.at(-1)).toBe('Resume paused goal?\nGoal: x')
+    await say($, w, 'hello')
+    expect((await goal($)).status).toBe('paused')
+  }
+  expect(w.asked).toHaveLength(2)
   w.choice = 'Resume goal'
   await resume()
   expect((await goal($)).status).toBe('active')
@@ -637,21 +857,124 @@ test('a resumed session asks before the goal goes on', async ($, on) => {
   expect(w.prompts.at(-1)?.text).toBe('Continue working toward the active goal.')
 })
 
-test('a plugin that loads again asks for a goal that was going on, and for no other', async ($, on) => {
+test('an app on the Agent SDK is asked nothing, and the next message sets the goal going', async ($, on) => {
   const w = goalWorld(on)
+  w.surfaces = []
   await call($, 'create_goal', { objective: 'x' })
-  w.status = 'busy'
-  await $.session.start(STARTED)
-  await w.clock.advance(1000)
+  for (const leave of [() => pressEsc($), async () => {}]) {
+    await leave()
+    await $.session.start(STARTED)
+    await $.classic.SessionStart({ source: 'resume' })
+    await w.clock.advance(1000)
+    await say($, w, 'hello')
+    expect((await goal($)).status).toBe('active')
+  }
   expect(w.asked).toEqual([])
-  w.status = 'idle'
-  await $.session.start(STARTED)
-  await w.clock.advance(1000)
-  expect(w.asked).toEqual(['Resume paused goal?\nGoal: x'])
-  await $.session.start(STARTED)
-  await w.clock.advance(1000)
-  expect(w.asked).toHaveLength(1)
 })
+
+for (const [args, asked, texts] of [
+  ['resume', [], ['Continue working toward the active goal.']],
+  // That only looks at the goal.
+  ['', ['Resume paused goal?\nGoal: x'], []],
+] as const)
+  test(`"/goal ${args}" as the first prompt of a resumed session is ${args ? '' : 'not '}answer enough`, async ($, on) => {
+    const w = goalWorld(on)
+    await call($, 'create_goal', { objective: 'x' })
+    await $.session.start(STARTED)
+    await $.classic.SessionStart({ source: 'resume' })
+    await w.clock.advance(900)
+    await type($, 'goal', args)
+    await w.clock.advance(300)
+    expect(w.asked).toEqual([...asked])
+    expect(w.prompts.map(({ text }) => text)).toEqual([...texts])
+  })
+
+// Claude Code runs such a command also while the person's own hooks still run.
+for (const isEarly of [false, true])
+  test(`it is answer enough while the hooks of the person run, ${isEarly ? 'before' : 'after'} the plugin starts`, async ($, on) => {
+    let finish = () => {}
+    on('classic.SessionStart', { source: 'resume' }, () => new Promise((resolve) => (finish = () => resolve({}))))
+    const w = goalWorld(on)
+    await call($, 'create_goal', { objective: 'x' })
+    const resumed = $.classic.SessionStart({ source: 'resume' })
+    if (!isEarly) await $.session.start(STARTED)
+    await type($, 'goal', 'resume')
+    if (isEarly) await $.session.start(STARTED)
+    finish()
+    await resumed
+    await w.clock.advance(5000)
+    expect(w.asked).toEqual([])
+    expect((await goal($)).status).toBe('active')
+  })
+
+// Typed right after /resume it comes while those hooks run, and from the command line at times before everything else.
+for (const [source, args] of [['resume', 'resume'], ['resume', 'clear'], ['fork', 'resume']] as const)
+  test(`"/goal ${args}" says nothing about a goal that is not back yet: ${source}`, async ($, on) => {
+    let finish = () => {}
+    let isBack = true
+    on('classic.SessionStart', { source }, () => new Promise((resolve) => (finish = () => resolve({}))))
+    on('state.get', { plugin: 'oh-my-claude', key: 'goal' }, (_$, e, next) =>
+      isBack ? next(e) : { value: { value: undefined, version: 0 } },
+    )
+    const w = goalWorld(on)
+    await call($, 'create_goal', { objective: 'x' })
+    isBack = false
+    if (source === 'fork') await type($, 'goal', args)
+    const resumed = $.classic.SessionStart({ source })
+    await $.session.start(STARTED)
+    if (source === 'resume') await type($, 'goal', args)
+    isBack = true
+    finish()
+    await resumed
+    await w.clock.advance(5000)
+    expect(w.asked).toEqual(['Resume paused goal?\nGoal: x'])
+  })
+
+for (const [choice, asked] of [['Replace current goal', []], ['Cancel', ['Resume paused goal?\nGoal: x']]] as const)
+  test(`with another goal as its first prompt it asks about the old one only after ${choice}`, async ($, on) => {
+    let finish = () => {}
+    on('classic.SessionStart', { source: 'resume' }, () => new Promise((resolve) => (finish = () => resolve({}))))
+    const w = goalWorld(on)
+    await call($, 'create_goal', { objective: 'x' })
+    const resumed = $.classic.SessionStart({ source: 'resume' })
+    await $.session.start(STARTED)
+    let choose = (_: string) => {}
+    w.choice = new Promise<string>((done) => (choose = done))
+    const typed = type($, 'goal', 'another one')
+    finish()
+    await resumed
+    await w.clock.advance(5000)
+    expect(w.asked.splice(0)).toEqual(['Replace goal?\nNew objective: another one'])
+    choose(choice)
+    await typed
+    await w.clock.advance(5000)
+    expect(w.asked).toEqual([...asked])
+  })
+
+test('who keeps the goal in the middle of a session is asked nothing more', async ($, on) => {
+  const w = goalWorld(on)
+  await $.session.start(STARTED)
+  await w.clock.advance(5000)
+  await call($, 'create_goal', { objective: 'x' })
+  await type($, 'goal', 'another one')
+  await w.clock.advance(5000)
+  expect(w.asked).toEqual(['Replace goal?\nNew objective: another one'])
+  expect((await goal($)).status).toBe('active')
+})
+
+for (const [its, prepare, asked] of [
+  ['that was going on', () => {}, ['Resume paused goal?\nGoal: x']],
+  ['whose turn runs', (_, w) => void (w.status = 'busy'), []],
+  ['that Esc had stopped', ($) => pressEsc($), []],
+] as [string, ($: Engine, w: ReturnType<typeof goalWorld>) => unknown, string[]][])
+  test(`a plugin that loads again asks ${asked.length ? '' : 'nothing '}about a goal ${its}`, async ($, on) => {
+    const w = goalWorld(on)
+    await call($, 'create_goal', { objective: 'x' })
+    await prepare($, w)
+    await $.session.start(STARTED)
+    await w.clock.advance(1000)
+    expect(w.asked).toEqual(asked)
+  })
 
 for (const source of ['resume', 'fork'] as const)
   test(`the question comes once, after the person's own hooks: ${source}`, async ($, on) => {
@@ -672,7 +995,7 @@ for (const source of ['resume', 'fork'] as const)
 test('a forked session leaves a paused goal alone, and /branch goes on without a question', async ($, on) => {
   const w = goalWorld(on)
   await call($, 'create_goal', { objective: 'x' })
-  await type($, 'goal', 'pause')
+  await pressEsc($)
   const forked = $.classic.SessionStart({ source: 'fork' })
   await $.session.start(STARTED)
   await forked
@@ -697,20 +1020,72 @@ test('a person who comes back with a prompt is not asked', async ($, on) => {
   expect((await goal($)).status).toBe('active')
 })
 
-test('/stop-continuation pauses the goal, and only a run command or /goal resume wakes it', async ($, on) => {
+// T3 Code, which draws nothing for a plugin, refuses `/goal resume` itself.
+for (const [word, surfaces] of [['resume', ['terminal']], ['continue', []]] as const) {
+  test(`/goal says that /goal ${word} sets a goal without progress going again`, async ($, on) => {
+    const w = goalWorld(on)
+    w.surfaces = [...surfaces]
+    await call($, 'create_goal', { objective: 'x' })
+    for (let i = 0; i < 9; i++) {
+      await request($)
+      await end($, w, 'Hm.')
+    }
+    expect(await type($, 'goal')).toContain(`Status: stopped: no progress (send a message or /goal ${word})`)
+  })
+
+  test(`/stop-continuation pauses the goal, and only a run command or /goal ${word} wakes it`, async ($, on) => {
+    const w = goalWorld(on)
+    w.surfaces = [...surfaces]
+    await call($, 'create_goal', { objective: 'x' })
+    expect(await type($, 'stop-continuation')).toContain(
+      `Paused: the goal. Nothing was deleted. Run /ulw-execute, /ulw-loop or /goal ${word} to switch it on again.`,
+    )
+    await say($, w, 'hello')
+    expect((await goal($)).status).toBe('paused')
+    await say($, w, '/ulw-loop x', { command: { name: 'oh-my-claude:ulw-loop', args: 'x' } })
+    expect((await goal($)).status).toBe('active')
+    await type($, 'stop-continuation')
+    await type($, 'goal', word)
+    await w.clock.advance(300)
+    expect(w.prompts.at(-1)?.text).toBe('Continue working toward the active goal.')
+  })
+}
+
+test('a goal whose next turn a hook refuses waits for the person', async ($, on) => {
   const w = goalWorld(on)
   await call($, 'create_goal', { objective: 'x' })
-  expect(await type($, 'stop-continuation')).toContain(
-    'Paused: the goal. Nothing was deleted. Run /ulw-execute, /ulw-loop or /goal resume to switch it on again.',
-  )
-  await say($, w, 'hello')
+  w.refused = 'Continue working toward the active goal.'
+  expect(await end($, w)).toBe(undefined)
   expect((await goal($)).status).toBe('paused')
-  await say($, w, '/ulw-loop x', { command: { name: 'oh-my-claude:ulw-loop', args: 'x' } })
-  expect((await goal($)).status).toBe('active')
+})
+
+test('a goal that Claude sets after a stop rests once that turn is over', async ($, on) => {
+  const w = goalWorld(on)
   await type($, 'stop-continuation')
+  await say($, w, 'light the lamp')
+  await call($, 'create_goal', { objective: 'x' })
+  expect((await goal($)).status).toBe('active')
+  expect(await end($, w)).toBe(undefined)
+  expect((await goal($)).status).toBe('paused')
+  await say($, w, 'go on')
+  expect((await goal($)).status).toBe('paused')
+  await end($, w)
   await type($, 'goal', 'resume')
   await w.clock.advance(300)
   expect(w.prompts.at(-1)?.text).toBe('Continue working toward the active goal.')
+})
+
+test('a goal that Claude sets with a result after Esc waits for the next message of the person', async ($, on) => {
+  const w = goalWorld(on)
+  await request($)
+  await pressEsc($)
+  await say($, w, 'An agent has finished.', { origin: { kind: 'task-notification' } })
+  await request($)
+  await call($, 'create_goal', { objective: 'x' })
+  expect(await end($, w)).toBe(undefined)
+  expect((await goal($)).status).toBe('paused')
+  await say($, w, 'go on')
+  expect((await goal($)).status).toBe('active')
 })
 
 test('/stop-continuation says nothing of a goal whose part is switched off', async ($, on) => {

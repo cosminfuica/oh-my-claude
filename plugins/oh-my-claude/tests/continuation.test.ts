@@ -1,6 +1,25 @@
 import type { On } from 'claude-code'
-import { describe, expect, test } from 'claude-code/testing'
-import { end, HOUR, queue, ROOT, say, SESSION, world } from './world'
+import { describe, type Engine, expect, test } from 'claude-code/testing'
+import {
+  asksModel,
+  command,
+  end,
+  ending,
+  HOUR,
+  NO,
+  OWN,
+  pressEsc,
+  queue,
+  refusing,
+  request,
+  result,
+  ROOT,
+  say,
+  SESSION,
+  stopper,
+  world,
+  write,
+} from './world'
 
 const PLAN = '.oh-my-claude/plans/p.md'
 const BOULDER = '.oh-my-claude/boulder.json'
@@ -103,11 +122,140 @@ describe('plan continuation', () => {
     expect(await end($, w)).toBe(undefined)
     w.agents = [{ status: 'completed' }]
     expect(await end($, w, '', { agentId: 'a' })).toBe(undefined)
+    await request($)
     expect(await end($, w, '', { reason: 'aborted', isAborted: true })).toBe(undefined)
+    expect(await result($, w)).toBe(undefined)
+    await say($, w, 'go on')
+    await request($)
     expect(await end($, w, '', { reason: 'refusal', refusal: { category: null, explanation: null } })).toBe(undefined)
     await $.classic.Stop({ ...stop, background_tasks: [{ ...task, type: 'monitor' }] })
     w.agents = [{ status: 'running', spawnedBy: 'oh-my-claude' }]
     expect(await end($, w)).toBeDefined()
+  })
+})
+
+describe('a no to a tool call', () => {
+  const refused = async ($: Engine, on: On) => {
+    const w = project(on)
+    refusing(on)
+    await request($)
+    await write($, w)
+    expect(await end($, w)).toBe(undefined)
+    expect(await result($, w)).toBe(undefined)
+    return w
+  }
+
+  test('holds the plan until the person writes, whatever comes in meanwhile', { plugins: [stopper] }, async ($, on) => {
+    const w = await refused($, on)
+    expect(await result($, w)).toBe(undefined)
+    await say($, w, 'go on')
+    await request($)
+    expect(await end($, w)).toBeDefined()
+  })
+
+  test('or until they run a command themselves, which Claude reads', { plugins: [stopper] }, async ($, on) => {
+    on('turn.start', (_$, { turnId }) => ({ turnId }))
+    const w = await refused($, on)
+    await $.turn.start({ turnId: 't', text: '<bash-stdout>done</bash-stdout><bash-stderr></bash-stderr>' })
+    await request($)
+    expect(await end($, w)).toBeDefined()
+  })
+
+  for (const [how, text] of [
+    ['answer a question of Claude', 'Your questions have been answered: "Which one?"="A".'],
+    ['agree to a plan', 'User has approved your plan. You can now start coding.'],
+    ['say no with words', `${NO} To tell you how to proceed, the user said:\nuse b.ts`],
+    ['decline with words in T3 Code', 'The user declined this tool call and said:\nuse b.ts'],
+  ])
+    test(`or until they ${how} in a later dialog`, { plugins: [stopper] }, async ($, on) => {
+      // The text alone tells, whatever the tool.
+      on('tool.call', { tool: 'Edit' }, () => ({ result: text, text }) as never)
+      const w = await refused($, on)
+      await $.tool.call({ tool: 'Edit', file_path: '/w/a', old_string: 'x', new_string: 'y' })
+      expect(await end($, w)).toBeDefined()
+    })
+
+  test('holds it also when words go along with Cancel in T3 Code', { plugins: [stopper] }, async ($, on) => {
+    const w = project(on)
+    const text = 'The user declined this tool call and said:\nuse b.ts'
+    on('tool.call', { tool: 'Write' }, async (_$, _e, next) => {
+      await new Promise<void>((stopped) => next.signal.addEventListener('abort', () => stopped()))
+      return { result: text, text, isError: true } as never
+    })
+    await request($)
+    await write($, w)
+    expect(await end($, w)).toBe(undefined)
+  })
+
+  test('holds it also when they tell an agent how to go on', { plugins: [stopper] }, async ($, on) => {
+    const text = `${NO} To tell you how to proceed, the user said:\nuse b.ts`
+    on('tool.call', { tool: 'Edit' }, () => ({ result: text, text }) as never)
+    const w = await refused($, on)
+    await $.tool.call({ tool: 'Edit', agentId: 'a', file_path: '/w/a', old_string: 'x', new_string: 'y' })
+    expect(await end($, w)).toBe(undefined)
+  })
+
+  // Who approves a plan and clears the context gets another conversation. Claude Code stops the call itself for that.
+  for (const isTold of [true, false])
+    test(`stays behind in the conversation that they leave${isTold ? '' : ', also when its turn is not told to be over'}`, { plugins: [stopper] }, async ($, on) => {
+      // The kit has no other conversation to load.
+      on('session.load', () => ({ skip: 'on hold' }))
+      const w = project(on)
+      refusing(on)
+      await request($)
+      await write($, w)
+      if (isTold) await end($, w)
+      await $.session.load({ messages: [] })
+      await asksModel($, w, 'Implement the following plan', 'first')
+      expect(await end($, w, '', { turnId: 'first' })).toBeDefined()
+    })
+
+  test('holds it also when they go back to the first message', { plugins: [stopper] }, async ($, on) => {
+    on('session.load', () => ({ skip: 'on hold' }))
+    const w = await refused($, on)
+    await $.session.load({ id: SESSION, messages: [] })
+    expect(await result($, w)).toBe(undefined)
+  })
+
+  for (const isEsc of [false, true])
+    test(`${isEsc ? 'and Esc do not' : 'does not'} end the plan when it cut a turn of the plan short`, { plugins: [stopper] }, async ($, on) => {
+      on('turn.start', (_$, { turnId }) => ({ turnId }))
+      const w = project(on)
+      refusing(on)
+      expect(await end($, w)).toBeDefined()
+      await request($)
+      await (isEsc ? pressEsc($) : write($, w))
+      expect(await end($, w, '', isEsc ? { reason: 'aborted', isAborted: true } : {})).toBe(undefined)
+      await $.turn.start({ turnId: 't', text: '<bash-stdout>done</bash-stdout><bash-stderr></bash-stderr>' })
+      await request($)
+      expect(await end($, w)).toBeDefined()
+      await request($)
+      // That one ran to its end and moved nothing.
+      expect(await end($, w)).toBe(undefined)
+    })
+
+  test('ends a turn that begins with what the plugin sent before', { plugins: [stopper] }, async ($, on) => {
+    const ended = ending(on)
+    const w = await refused($, on)
+    expect(await asksModel($, w, 'An agent has finished.', 'a result')).toBe(true)
+    expect(await asksModel($, w, OWN, 'late')).toBe(false)
+    expect(w.logs).toEqual(['The agent reads this with your next message: nothing starts by itself until then.'])
+    await say($, w, 'go on')
+    expect(await asksModel($, w, OWN, 'after')).toBe(true)
+    await command($, 'stop-continuation')
+    expect(await asksModel($, w, OWN, 'stopped')).toBe(false)
+    expect(ended).toEqual(['late', 'stopped'])
+  })
+
+  test('holds nothing up when they had written during that turn', { plugins: [stopper] }, async ($, on) => {
+    const w = project(on)
+    refusing(on)
+    await request($)
+    await say($, w, 'use another name', { turnId: 't' })
+    await write($, w)
+    expect(await end($, w)).toBe(undefined)
+    await asksModel($, w, 'use another name', 'theirs')
+    expect(await end($, w, 'Done.', { turnId: 'theirs' })).toBeDefined()
   })
 })
 
@@ -203,6 +351,45 @@ test('/stop-continuation pauses this session’s work and /ulw-execute starts it
   expect(await end($, w)).toBeDefined()
 })
 
+for (const [how, load, isOff] of [
+  ['stays when the person goes back to the first message', { id: SESSION, messages: [] }, true],
+  ['ends with /clear', { messages: [] }, false],
+] as const)
+  test(`/stop-continuation ${how}`, async ($, on) => {
+    // Nothing was kept there, and Claude Code then drops what is kept now without a word.
+    let isGone = false
+    on('session.load', () => {
+      isGone = true
+      return { skip: 'on hold' }
+    })
+    on('state.get', { plugin: 'oh-my-claude', key: 'continuation' }, (_$, e, next) =>
+      isGone ? { value: { value: undefined, version: 0 } } : next(e),
+    )
+    on('state.set', { plugin: 'oh-my-claude', key: 'continuation' }, (_$, e, next) => {
+      isGone = false
+      return next(e)
+    })
+    const w = world(on, { [GOALS]: loop([OPEN]) })
+    await command($, 'stop-continuation')
+    await $.session.load(load)
+    await say($, w, 'hello')
+    expect((await end($, w)) === undefined).toBe(isOff)
+  })
+
+test('/stop-continuation over a turn says at once that it was taken, for its answer shows only after that turn', async ($, on) => {
+  project(on)
+  const bar: unknown[] = []
+  on('ui.toast', (_$, { text }) => {
+    bar.push(text)
+    return { value: undefined }
+  })
+  await command($, 'stop-continuation')
+  expect(bar).toEqual([])
+  await request($)
+  await command($, 'stop-continuation')
+  expect(bar).toEqual(['Automatic continuation is off for this session.'])
+})
+
 test('a waiting turn carries the newest state, and none once the person wrote', { plugins: [queue] }, async ($, on) => {
   const w = project(on)
   await end($, w)
@@ -219,6 +406,31 @@ test('a waiting turn carries the newest state, and none once the person wrote', 
   await w.clock.advance(1000)
   expect(w.prompts.map(({ origin }) => origin.kind)).toEqual(['plugin', 'composer'])
 })
+
+for (const [what, tool, input] of [
+  ['nothing else', 'get_goal', {}],
+  ['a goal', 'create_goal', { objective: 'ship' }],
+  ['a todo list', 'todo', { op: 'init', items: ['Write', 'Check'] }],
+] as const)
+  test(`a turn that waits behind results stays the plan's beside ${what}, and counts once`, { plugins: [queue] }, async ($, on) => {
+    const w = project(on)
+    on('ui.toast', () => ({ value: undefined }))
+    await say($, w, 'go')
+    await request($)
+    await $.tool.call({ tool: `mcp__oh-my-claude__${tool}`, ...input })
+    await end($, w)
+    // The plan does not move in the turns of eight agents that report first.
+    for (let i = 0; i < 8; i++) await result($, w)
+    await w.clock.advance(1000)
+    const own = w.prompts.filter(({ origin }) => origin.kind === 'plugin')
+    expect(own.map(({ text }) => text)).toEqual(['Continue the work plan `p`: 2 of 3 checkboxes open, next: 2. Task 2'])
+    expect(own[0]?.context?.[0]).toStartWith('<oh-my-claude-ulw-execute-continuation>')
+    w.disk.set(`${ROOT}/${PLAN}`, { text: plan(2), at: 0 })
+    await request($)
+    await end($, w)
+    await w.clock.advance(1000)
+    expect(w.prompts.at(-1)?.text).toStartWith('Continue the work plan `p`: 1 of 3')
+  })
 
 describe('evidence retention', () => {
   const start = { cwd: ROOT, surface: null, isInteractive: false }

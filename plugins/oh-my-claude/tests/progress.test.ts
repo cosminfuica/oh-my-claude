@@ -103,6 +103,7 @@ describe('what keeps the list active', () => {
     await plan($)
     expect(await band($, true)).toEqual(ACTIVE)
     expect(await band($, true, 3)).toEqual(['Todo', '[•] A'])
+    expect(await band($, true, 1)).toEqual(['[•] A'])
     expect(await band($)).toEqual(ACTIVE)
     await w.clock.advance(1000)
     expect(await band($)).toEqual(PAUSED)

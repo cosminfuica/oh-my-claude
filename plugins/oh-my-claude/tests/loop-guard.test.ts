@@ -1,6 +1,6 @@
 import type { On } from 'claude-code'
 import { describe, expect, type Engine, test } from 'claude-code/testing'
-import { end, ROOT, say, SESSION, world } from './world'
+import { asksModel, command, end, OWN, request, ROOT, say, SESSION, world } from './world'
 
 const STATUS = { tool: 'Bash', command: 'git status', description: 'x' } as const
 const HARD_STOP = 'Loop guard interrupted the turn after blocking 3 repeated calls to Bash.'
@@ -18,6 +18,7 @@ function session(on: On, files?: Record<string, string>) {
     return { result: {} }
   })
   on('ui.toast', () => ({ value: undefined }))
+  on('turn.start', (_$, { turnId }) => ({ turnId }))
   on('turn.abort', (_$, e) => {
     if (!w.canAbort) return { deny: `turn ${e.turnId} is not running` }
     w.aborted.push(e.turnId)
@@ -73,24 +74,48 @@ describe('the same call again and again', () => {
     ])
     expect(await step($, 'first')).toBe('')
     expect(w.aborted).toEqual(['first'])
-    const next = await end($, w, '', cutOff)
+    const next = await end($, w, '', { ...cutOff, turnId: 'first' })
     expect(next?.text).toBe(HARD_STOP)
     expect(next?.context).toEqual([
       `The loop guard stopped the previous turn because you kept calling \`Bash\` with arguments that had already been blocked. ${RECOVER}`,
     ])
+    expect(await asksModel($, w, `The oh-my-claude plugin sent a message:\n${HARD_STOP}`, 'second')).toBe(true)
     // The new turn makes the same call. Neither the guard nor the goal and the todo list start another one.
     expect(await make($, [STATUS])).toEqual([refused(4)])
     expect(await step($, 'second')).toBe(HARD_STOP.replace('3', '4'))
     expect(w.aborted).toEqual(['first', 'second'])
-    expect(await end($, w, '', cutOff)).toBe(undefined)
+    expect(await end($, w, '', { ...cutOff, turnId: 'second' })).toBe(undefined)
+    expect((await $.tool.call({ tool: 'mcp__oh-my-claude__get_goal' })).result).toContain('"status": "paused"')
+    // The person stopped nothing, so a report may still start a turn.
+    expect(await asksModel($, w, OWN, 'report')).toBe(true)
+    expect(await end($, w, 'Shall I go on?', { turnId: 'report' })).toBe(undefined)
     // The person has read all of it once.
     expect(w.logs).toHaveLength(3)
     await say($, w, 'try again')
+    await request($)
     expect(await make($, [STATUS])).toEqual([undefined])
     // The goal leaves the person ten seconds after a turn of their own.
     expect(await end($, w)).toBe(undefined)
     await w.clock.advance(10_000)
     expect(w.prompts.at(-1)?.text).toBe('Continue working toward the active goal.')
+    // This time the person stops the turn, so a report has to wait.
+    await request($)
+    await end($, w, '', cutOff)
+    expect(await asksModel($, w, OWN, 'late')).toBe(false)
+    expect(w.aborted).toEqual(['first', 'second', 'late'])
+  })
+
+  test('leaves a question open that was asked in the turn', async ($, on) => {
+    on('session.surfaces', () => ({ value: ['terminal'] }))
+    on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal_bell' } }))
+    const w = session(on)
+    const questions = [{ header: 'Name', question: 'What is it called?', multiSelect: false }]
+    await step($, 'first')
+    await $.tool.call({ tool: 'mcp__oh-my-claude__ask_user_question', tool_use_id: 'q', questions })
+    await make($, times(9, STATUS))
+    await step($, 'first')
+    expect((await end($, w, '', { ...cutOff, turnId: 'first' }))?.text).toBe(HARD_STOP)
+    expect((await command($, 'answer')).text).toContain('What is it called?')
   })
 
   test('starts counting afresh after another call, and a new turn that goes on gets no more words', async ($, on) => {
@@ -296,6 +321,8 @@ describe('work that only looks like a loop', () => {
 test('an agent has a history of its own, and its run ends with the reason', async ($, on) => {
   const w = session(on)
   const its = { ...STATUS, agentId: 'a1' }
+  // The main turn runs all the while.
+  await request($)
   await make($, times(2, STATUS))
   const said = await make($, times(9, its))
   expect(said.slice(5)).toEqual([IDENTICAL, refused(1), refused(2), `${refused(3)} ${RECOVER}`])
