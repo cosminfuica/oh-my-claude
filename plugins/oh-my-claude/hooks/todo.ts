@@ -493,7 +493,9 @@ export async function todoCommand($: EngineInterface, e: CommandRunInput): Promi
     case 'copy': {
       if (before.length === 0) return say('No todos to copy.')
       const copied = await $.ui.copy({ text: `${todoMarkdown(before)}\n` })
-      return say(copied.isCopied ? 'Copied todos as Markdown to clipboard.' : `Not copied: ${copied.reason}`)
+      if (copied.isCopied) return say('Copied todos as Markdown to clipboard.')
+      const reason = copied.reason === 'no-surface' ? 'this app has no clipboard for it. /todo export writes a file' : copied.reason
+      return say(`Not copied: ${reason}`)
     }
     case 'export': {
       if (before.length === 0) return say('No todos to export.')
