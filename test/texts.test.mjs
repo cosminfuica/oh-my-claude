@@ -123,6 +123,8 @@ test('every skill and agent declares a name that matches its place, and a descri
       return [
         ...(name === place ? [] : [`${relative('.', file)} name is ${name}`]),
         ...(/^description:/m.test(head) ? [] : [`${file} has no description`]),
+        // registerAgent() in delegation.ts reads it as JSON.
+        ...(file.startsWith('agents/') && !/^description: "(?:[^"\\]|\\.)+"$/m.test(head) ? [`${file} needs its description in quotes`] : []),
       ]
     }),
   )

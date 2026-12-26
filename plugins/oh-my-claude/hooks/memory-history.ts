@@ -106,14 +106,18 @@ const WAIT_MS = 5000
 /** Work on a history takes a second or two. A turn or lock file older than this was left by a session that died. */
 const DEAD_MS = 60_000
 
+/** The store is one file for all sessions, and a call gives up on its lock within a second. So it gets a few tries. */
+export const whenFree = <T>(call: () => Promise<T>, tries = 5): Promise<T> =>
+  tries === 1 ? call() : call().catch(() => whenFree(call, tries - 1))
+
 /** Waits until no other session writes this history. Answers the turn's version, which ends it. */
 async function takeTurn($: EngineInterface, key: string): Promise<number> {
   const until = (await $.clock.now()) + WAIT_MS
   for (;;) {
     const now = await $.clock.now()
-    const { value, version } = await $.store.get(key, { isVersioned: true })
+    const { value, version } = await whenFree(() => $.store.get(key, { isVersioned: true }))
     if (typeof value !== 'number' || now - value > DEAD_MS) {
-      const taken = await $.store.set(key, now, { ifVersion: version })
+      const taken = await whenFree(() => $.store.set(key, now, { ifVersion: version }))
       if (taken.isSet) return taken.version
     }
     if (now >= until) throw new Error('another session is writing this memory; try again')
@@ -134,7 +138,10 @@ export function inTurn<T>($: EngineInterface, folder: string, work: () => Promis
     try {
       return await work()
     } finally {
-      await $.store.delete(key, { ifVersion: version })
+      // The work is done, and a turn that nobody gives back ends by itself after DEAD_MS.
+      await whenFree(() => $.store.delete(key, { ifVersion: version })).catch((error) =>
+        $.ui.log(`memory: the turn stays taken: ${errorText(error)}`, { to: 'debug' }),
+      )
     }
   })
   queue = done.catch(() => undefined)

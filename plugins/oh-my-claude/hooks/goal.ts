@@ -28,12 +28,16 @@ import { asksQuestion, isPrintRun } from './todo'
 import { isOpen } from './todo-calls'
 import {
   cancelLater,
+  type Delay,
   dropTurn,
+  endWait,
   isBusy,
   isHeld,
   isOver,
   isPlanMode,
+  isStopped,
   isTypedOver,
+  isWaiting,
   liveWork,
   type NextTurn,
   planned,
@@ -204,18 +208,22 @@ let isParked = false
 let hadBackgroundWork = false
 let retries = 0
 
-/** The person's words wake a goal that a guard, an error or Esc stopped, and start its counters again. */
+/** Notes who began the turn. The person's words wake the goal. */
 export async function goalPrompt($: EngineInterface, e: PromptSubmitInput): Promise<string[]> {
   isParked = isClosing = false
   const isOwn = e.origin.kind === 'plugin' && e.origin.name === $.plugin.name
   begunBy = isHuman(e.origin) ? 'person' : isOwn ? 'goal' : 'wake'
-  if (begunBy !== 'person') return []
+  if (begunBy === 'person') await wakeGoal($)
+  return []
+}
+
+/** What the person writes or answers wakes a goal that a guard, an error or a stop ended, and starts its counters again. */
+export async function wakeGoal($: EngineInterface): Promise<void> {
   const { value: goal } = await $.state.get(GOAL)
-  if (!goal || (await $.state.get(CONTINUATION)).value?.stopped) return []
+  if (!goal || (await $.state.get(CONTINUATION)).value?.stopped) return
   if (goal.stoppedBy !== undefined) await setGoal($, 'active')
   else if (goal.unattended > 0) await changeGoal($, (now) => ({ ...now, unattended: 0 }))
   await forgetTurns($)
-  return []
 }
 
 async function changeStreak($: EngineInterface, change: Partial<GoalStreak>): Promise<void> {
@@ -387,10 +395,14 @@ async function goalTurn($: EngineInterface, path: Path, reminders = QUESTION_LIM
   return { shown: SHOWN, hidden: `${stallText(toolless, live)}\n\n${text}` }
 }
 
+function goLater($: EngineInterface, kind: Delay, ms: number, path: Path, line?: string): void {
+  startLater($, kind, ms, () => goalTurn($, path), () => goalStopped($), line)
+}
+
 async function lookLater($: EngineInterface, live: readonly string[]): Promise<void> {
   isParked = live.includes('agent') && (await $.state.get(WAKE)).value === 'lanes'
   if (isParked) cancelLater()
-  else startLater($, 'monitor', BACKGROUND_CHECK_MS, () => goalTurn($, 'look'))
+  else goLater($, 'monitor', BACKGROUND_CHECK_MS, 'look')
 }
 
 type Failure = { kind: string; text: string }
@@ -456,23 +468,38 @@ async function goalFailed($: EngineInterface, { kind, text }: Failure): Promise<
   if (doublings < 0) return goalTurn($, 'retry')
   const wait = Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** doublings)
   $.ui.log(`provider unavailable · goal retries in ${elapsedText(wait / 1000)}`)
-  startLater($, 'providerRetry', wait, () => goalTurn($, isLimit ? 'limit' : 'retry'))
+  goLater($, 'providerRetry', wait, isLimit ? 'limit' : 'retry')
   return undefined
 }
 
-export async function goalTurnEnd($: EngineInterface, e: TurnCompleteInput): Promise<NextTurn | undefined> {
+/** The person stops a turn or says no in it, or nothing starts by itself. The goal waits for them. */
+export async function goalStopped($: EngineInterface): Promise<void> {
+  if ((await $.state.get(GOAL)).value?.status === 'active') await setGoal($, 'paused', 'the turn was stopped')
+}
+
+/** What Claude Code puts back as it takes a message back. What the person has stopped or cleared since stays so. */
+export const goalBack = (then: Goal | null, now: Goal | null | undefined): Goal | null =>
+  then?.status === 'active' && (now === null || now?.status === 'paused') ? now : then
+
+/** `wasOver`: the turn was over before Claude Code told of it. The person may have said since how the goal goes on. */
+export async function goalTurnEnd(
+  $: EngineInterface,
+  e: TurnCompleteInput,
+  wasOver: boolean,
+): Promise<NextTurn | undefined> {
   if (e.agentId !== undefined) return undefined
   if (isClosing) {
     isClosing = false
     const now = await $.clock.now()
     await changeGoal($, (goal) => ({ ...goal, endedAt: now }))
   }
-  if ((await $.state.get(GOAL)).value?.status !== 'active' || isTypedOver(e)) return undefined
+  if (wasOver || (await $.state.get(GOAL)).value?.status !== 'active' || isTypedOver(e)) return undefined
   if (e.reason === 'refusal') {
     await setGoal($, 'blocked', 'provider policy rejection ended the turn')
     $.ui.log('Goal blocked: provider policy rejection ended the turn. Run /goal resume to go on.')
   }
-  if (e.reason === 'aborted') await setGoal($, 'paused', 'the turn was stopped')
+  // After /stop-all Claude may set a goal that nothing goes on with.
+  if (e.reason === 'aborted' || isWaiting() || (await isStopped($))) await goalStopped($)
   const live = await liveWork($, true)
   // Background work that ended is news in itself.
   if (hadBackgroundWork && live.length === 0) await changeStreak($, { idle: 0, toolless: 0 })
@@ -490,8 +517,7 @@ export async function goalTurnEnd($: EngineInterface, e: TurnCompleteInput): Pro
     return undefined
   }
   if (begunBy !== 'person' || isPrint) return goalTurn($, 'next', reminders)
-  startLater($, 'userGrace', TYPING_GRACE_MS, () => goalTurn($, 'grace'))
-  $.ui.toast(`goal resumes in ${TYPING_GRACE_MS / 1000}s`, { place: 'bar', key: 'goal', timeoutMs: TYPING_GRACE_MS })
+  goLater($, 'userGrace', TYPING_GRACE_MS, 'grace', `goal resumes in ${TYPING_GRACE_MS / 1000}s`)
   return undefined
 }
 
@@ -501,14 +527,21 @@ const RESUME = 'Resume goal'
 
 const forPerson = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
 
+/** T3 Code, which draws nothing for a plugin, refuses `/goal resume`. */
+export async function forApp($: EngineInterface, text: string): Promise<string> {
+  if (!text.includes('/goal resume') || (await $.session.surfaces()).length > 0) return text
+  return text.replaceAll('/goal resume', '/goal continue')
+}
+
 /** A turn that runs goes on with the goal by itself. */
 async function beginGoal($: EngineInterface): Promise<string> {
   const { value: on } = await $.state.get(CONTINUATION)
   if (on?.stopped) await $.state.set(CONTINUATION, { ...on, stopped: false }, { lasts: 'transcript' })
+  endWait()
   await forgetTurns($)
   const goal = await setGoal($, 'active')
   // A command may not send a prompt itself, so a timer does it once the command has answered.
-  if (!isBusy()) startLater($, 'userGrace', AFTER_COMMAND_MS, () => goalTurn($, 'next'))
+  if (!isBusy()) goLater($, 'userGrace', AFTER_COMMAND_MS, 'next')
   return goal === null ? '' : `Goal ${statusText(goal)}\n${goalLines(goal, await $.clock.now())}`
 }
 
@@ -519,14 +552,22 @@ async function beginGoal($: EngineInterface): Promise<string> {
 export async function goalCommand($: EngineInterface, e: CommandRunInput): Promise<CommandRunResult | undefined> {
   const args = e.args.trim()
   // During a turn Claude Code shows only one line of what its own command answers.
-  const answer = (text: string) => forPerson(isBusy() ? text.replaceAll('\n', ' · ') : text)
-  const word = args.toLowerCase()
+  const answer = async (text: string) => forPerson(await forApp($, isBusy() ? text.replaceAll('\n', ' · ') : text))
+  // T3 Code does not pass `/goal resume` on.
+  const word = args.toLowerCase().replace(/^continue$/, 'resume')
   const { value: goal } = await $.state.get(GOAL)
   const isChange = word === 'pause' || word === 'resume'
   if (!goal)
     return isChange
       ? answer(`cannot update goal: no goal exists. A goal you set with /goal has no ${word}: /goal clear ends it.`)
       : undefined
+  // `claude --resume <id> "/goal resume"` says itself what becomes of the goal, so nobody is asked. One that Claude Code
+  // has not put back yet is asked about.
+  const due = cause
+  if (word !== '') {
+    soon?.cancel()
+    cause = undefined
+  }
   if (word === 'resume') return answer(await beginGoal($))
   if (word === 'pause') {
     if (goal.status === 'blocked' || goal.status === 'complete')
@@ -545,52 +586,58 @@ export async function goalCommand($: EngineInterface, e: CommandRunInput): Promi
   const isReplaced =
     (await isPrintRun($)) ||
     (await $.ui.ask(`Replace goal?\nNew objective: ${args}`, [REPLACE, 'Cancel']).catch(() => 'Cancel')) === REPLACE
-  if (!isReplaced) return {}
+  if (!isReplaced) {
+    // That says nothing about the old one.
+    cause = due
+    askSoon($)
+    return {}
+  }
   if (args !== goal.objective) await newGoal($, args)
   return answer(await beginGoal($))
 }
 
 let hasStarted = false
 let isResuming = false
-/** What may have left a goal without its next turn: the person came back to the session, or the plugin loaded again. */
-let cause: 'resumed' | 'loaded' | undefined
+/** What may have left a goal without its next turn: the plugin loaded again, or the person came back to the session. */
+let cause: 'loaded' | 'resumed' | undefined = 'loaded'
 let soon: { cancel(): void } | undefined
 
-/** The plugin has started. Until then Claude Code holds the first prompt back. */
+/** The plugin has started. Until then Claude Code holds the first prompt back, but not always a command. */
 export function goalStarted($: EngineInterface): void {
   hasStarted = true
-  cause ??= 'loaded'
   askSoon($)
 }
 
-/** The person's own SessionStart hooks run now, and the first prompt waits for them too. */
-export function goalResuming(): void {
+/** The person's own SessionStart hooks run now. The first prompt waits for them too, but not a command. */
+export function goalResuming(e: ClassicEventOf['classic.SessionStart']): void {
   isResuming = true
   soon?.cancel()
+  // A fork changes nothing: in a new process the plugin has just loaded, and after /branch the goal goes on.
+  if (e.source !== 'fork') cause = e.source === 'resume' ? 'resumed' : undefined
 }
 
-export function goalResumed($: EngineInterface, e: ClassicEventOf['classic.SessionStart']): void {
+export function goalResumed($: EngineInterface): void {
   isResuming = false
-  // A forked session goes on with the goal of the first one, so what `goalStarted` noted stands.
-  if (e.source !== 'fork') cause = e.source === 'resume' ? 'resumed' : undefined
   askSoon($)
 }
 
 /** A person who came back with a prompt is not asked about the goal. */
 function askSoon($: EngineInterface): void {
   if (!hasStarted || isResuming || cause === undefined) return
-  const isBack = cause === 'resumed'
-  cause = undefined
   const before = timesInterrupted()
   soon?.cancel()
-  soon = $.clock.after(FIRST_PROMPT_MS, () => (timesInterrupted() === before ? askToResume($, isBack) : undefined))
+  soon = $.clock.after(FIRST_PROMPT_MS, () => {
+    const isBack = cause === 'resumed'
+    cause = undefined
+    return timesInterrupted() === before ? askToResume($, isBack) : undefined
+  })
 }
 
 /** A resumed session asks before an unfinished goal goes on: the person may have come back for something else. */
 async function askToResume($: EngineInterface, isBack: boolean): Promise<void> {
   const { value: goal } = await $.state.get(GOAL)
-  // A program that resumes the session for each message has nobody to ask.
-  if (!goal || goal.status === 'complete' || (await $.env.get('CLAUDE_CODE_ENTRYPOINT'))?.startsWith('sdk')) return
+  // Without a surface nobody sees a question outside a turn. In such an app the next message says how to go on.
+  if (!goal || goal.status === 'complete' || (await $.session.surfaces()).length === 0) return
   // Loading again took only an active goal's timer away, and a turn that runs goes on with the goal at its end.
   if (!isBack && goal.status !== 'active') return
   if ((await $.session.info()).state?.status === 'busy') return
@@ -601,6 +648,8 @@ async function askToResume($: EngineInterface, isBack: boolean): Promise<void> {
     return
   }
   if (goal.status === 'active') await setGoal($, 'paused')
+  // To leave it stopped is the person's own word, so their next message does not wake it.
+  else await changeGoal($, ({ stoppedBy: _stoppedBy, ...rest }) => rest)
   const status = goal.status === 'blocked' ? 'blocked' : 'paused'
   const choice = await $.ui
     .ask(`Resume ${status} goal?\nGoal: ${goal.objective}`, [RESUME, 'Leave stopped'])

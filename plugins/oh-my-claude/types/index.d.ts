@@ -53,7 +53,7 @@ export type OpenQuestion = {
   }[]
   /** Without an answer, the action it is about must not happen. */
   required: boolean
-  /** What the person gave each question so far: the choices they ticked, or their own words alone. */
+  /** What the person gave each question so far: the choices they ticked, and their own words. */
   answers: string[][]
   /** The place of the question that is asked now, and what stands in its field, not sent yet. */
   at: number

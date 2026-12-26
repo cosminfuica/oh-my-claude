@@ -15,6 +15,8 @@ You need Claude Code 2.1.358 or newer and Git. The bundled command line tools al
 
 Start a new session afterwards. To try a checkout without installing it, run `claude --plugin-dir plugins/oh-my-claude`.
 
+Newer versions do not come by themselves. Open `/plugin`, go to **Marketplaces** and select `oh-my-claude` to update now or to turn on auto-update.
+
 Some parts work only when their tool is there: [ast-grep](https://ast-grep.github.io) for structural search, `gh` for the GitHub skill, Chrome for browser checks, and a language server for each language you want diagnostics in. `/lsp-setup` helps with the last one.
 
 ## Use
@@ -30,13 +32,15 @@ Some parts work only when their tool is there: [ast-grep](https://ast-grep.githu
 | `/hyperplan design a resumable import` | Lets five critics argue before a plan is written. |
 | `/review-work` | Reviews what you just built from several sides and gives one verdict. |
 
+`/ulw-plan`, `/hyperplan` and `/ulw-research` can cost several dollars, or a good part of the usage limit of your subscription, even for a small task.
+
 More skills load by themselves when they fit: `browser`, `debugging`, `frontend`, `programming`, `git`, `github`, `refactor`, `remove-ai-slops`, `visual-qa` and others. `/onboarding` gives a short tour.
 
 These commands help along the way:
 
 | Command | What it does |
 | --- | --- |
-| `/stop-continuation` | Ends the automatic turns for plans, loops, goals and todos in this session. `/ulw-execute`, `/ulw-loop` or `/goal resume` switches them on again. |
+| `/stop-continuation` | Ends the automatic turns for plans, loops, goals and todos in this session. `/ulw-execute`, `/ulw-loop` or `/goal resume` switches them on again. That is saved when the running turn ends. To close Claude Code before that, use `/stop-all`. |
 | `/stop-all` | Does the same, and also ends the agents, workflows, commands and watches that still run. |
 | `/goal pause`, `/goal resume`, `/goal clear` | Act on a goal that Claude set. A goal you set with Claude Code's own `/goal` ends with `/goal clear`. |
 | `/answer` | Answers a question that Claude left open above the prompt box. The number of a choice works too, and so does a reply that you begin to type while you see the question. |
@@ -50,7 +54,9 @@ These commands help along the way:
 | `/reflect` | Draws lessons from this session. It costs model calls, so it works only after you set `"memory": { "reflection": { "enabled": true } }`. |
 | `/goal-wake lanes` | Holds back a goal's regular looks while agents still run. `/goal-wake default` brings them back. |
 
-A prompt with a single `.` tells Claude to go on with unfinished work. In plan mode a plan, loop, goal or to-do list starts no turn by itself. After Esc, or a No to a permission question, Claude waits for you too. Agents and task graphs that still run go on then, and each result starts a turn. `/stop-all` ends them.
+A prompt with a single `.` tells Claude to go on with unfinished work. In plan mode a plan, loop, goal or to-do list starts no turn by itself. After Esc, or a No to a permission question, Claude waits for you too. Agents and task graphs that still run go on then, and each result starts a turn. `/stop-all` ends them. A No to a step of an agent does not stop the work, the agent reports it.
+
+In T3 Code, Cancel in a permission question makes Claude wait too, and Decline refuses only that step. The Stop button also ends the agents and commands in the background, because the app then closes Claude Code. When you go back to an earlier message, a stop or a pause from after it no longer holds. The app takes no `/goal pause` and `/goal resume`, so use `/stop-continuation` and `/goal continue`. It stops a running turn for `/goal continue`, as its Stop button does. Most other commands wait until the turn is over. The app does not show the notes of the plugin, for example that a goal has paused. `/goal` shows how the goal stands.
 
 In a script, `claude -p` stops agents and workflows that still run ten minutes after the last turn. Set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for long runs such as `/hyperplan` or `mass ulw`.
 
@@ -81,13 +87,13 @@ Everything works without settings. To change something, create `~/.claude/oh-my-
 }
 ```
 
-`architect`, `visual-engineering` and `plan-consultant` start on Fable. The first line above moves the last two to Opus and leaves `architect` without a model, so give it one under `categories` if you want to keep it. The reviewers take the model you set for `unspecified-high`, `deep` or `unspecified-low`. `prompt_append` also takes the address of a file in the project, such as `file://docs/release-style.md`. `/omc-doctor` shows the model of every agent, and whether the programs the plugin needs are there.
+`architect`, `visual-engineering` and `plan-consultant` start on Fable. The first line above moves the last two to Opus and leaves `architect` without a model, so give it one under `categories` if you want to keep it. With `"model": "inherit"` an agent takes the model of the conversation or agent that starts it. The reviewers take the model you set for `unspecified-high`, `deep` or `unspecified-low`, and `/reflect` and `/dream` the one of `unspecified-low`. Entries for `reflection` and `dream` themselves do nothing. `prompt_append` also takes the address of a file in the project, such as `file://docs/release-style.md`. `/omc-doctor` shows the model of every agent, and whether the programs the plugin needs are there.
 
 The parts you can switch off are `ultrawork`, `reply-contract`, `todo`, `goal`, `continuation`, `delegation`, `memory`, `rules`, `edits`, `comment-checker`, `lsp`, `claim-receipt`, `kill-guard`, `loop-guard`, `stream-rules`, `reply-language`, `ask-user`, `handoff`, `stop`, `background-age`, `files`, `tps`, `manual-continue`, `output-secrets`, `git-master`, `github-cli-reminder`, `fallback-architect`, `progress`, `side-panel`, `operator-alerts`, `evidence-retention`, `init-deep-advisor`, `tips` and `onboarding`. `tps` is the line with speed and cache hits under each answer, and `progress` is the list above the prompt box. All keys and their defaults are at the top of [config.ts](plugins/oh-my-claude/hooks/config.ts).
 
 ## Permissions
 
-omo runs every tool without asking. This plugin leaves that to your permission mode, with three exceptions:
+omo runs every tool without asking, unless you chose a stricter `permissionPreset` or wrote `permission` rules. This plugin leaves that to your permission mode, with three exceptions:
 
 - Its tools for to-dos, goals and open questions, and the one that stops the session, never ask.
 - Its loop program never asks while it works on the loop of the current session. It writes nothing but the loop's own files.
@@ -99,7 +105,7 @@ context7 and grep.app are web services, so Claude Code asks before it sends them
 
 | Path | Content |
 | --- | --- |
-| `.oh-my-claude/` in your project | Plans, drafts, loop state and evidence. Evidence is deleted after 30 days, unless you set `"evidence": { "retention_days": 0 }`. Add the folder to `.gitignore`, or commit only `plans/` and `settings.jsonc`. |
+| `.oh-my-claude/` in your project | Plans, drafts, rules, loop state and evidence. Evidence is deleted after 30 days, unless you set `"evidence": { "retention_days": 0 }`. Add the folder to `.gitignore`, or commit only `plans/`, `rules/` and `settings.jsonc`. |
 | `~/.claude/oh-my-claude/` | Your settings, the history of memory changes, which also holds notes you deleted, and one small file per session with the claims of success in Claude's answers |
 | Claude Code's auto memory folder | Notes, agreements and people. The plugin adds recall, history and a check for secrets. |
 
@@ -108,10 +114,11 @@ context7 and grep.app are web services, so Claude Code asks before it sends them
 - Plan files have the same format. `mkdir -p .oh-my-claude && cp -R .omo/plans .oh-my-claude/` carries yours over.
 - `omo.jsonc` is not read, so copy what you need into the settings file above. Some keys have another name: `reasoning` is `effort`, a list of `models` is one `model`, and `memory.reflection.trigger.step_count` is `memory.reflection.step_count`. A key that the plugin does not know is named when a session starts.
 - Write a model without its provider and level. `anthropic/claude-opus-5-6:high` becomes `"model": "claude-opus-5-6", "effort": "high"`.
-- `~/.omo/agent/settings.json` is not read either. Its `todo.firstTurnPlan` and `todo.turnEndBackstop` are `todo.first_turn_plan` and `todo.turn_end_backstop` here. `disabled_components` switches off the tips and the kill guard.
+- `~/.omo/agent/settings.json` is not read either. Its `todo.firstTurnPlan` and `todo.turnEndBackstop` are `todo.first_turn_plan` and `todo.turn_end_backstop` here. The first takes `true` or `false`, so `"off"` becomes `false`. `disabled_components` switches off the tips and the kill guard.
 - Claude Code reads skills only from `~/.claude/skills` and from `.claude/skills` in a project. Link or move yours there from `~/.agents/skills`, `.agents/skills`, `~/.omo/agent/skills` and `.omo/skills`.
 - Move prompt templates to `~/.claude/commands` or `.claude/commands`. In them write `$ARGUMENTS` for `$@`, `$0` for `$1`, `$1` for `$2` and so on. Defaults such as `${1:-x}` do not exist.
-- Move the text of `~/.omo/agent/AGENTS.md` to `~/.claude/CLAUDE.md`.
+- Move the text of `~/.omo/agent/AGENTS.md` to `~/.claude/CLAUDE.md`, and rule files from `.omo/rules` to `.oh-my-claude/rules` and from `~/.omo/rules` to `~/.claude/oh-my-claude/rules`.
+- Add the servers of your `mcp.json` again with `claude mcp add`, and with `--scope user` those you want in every project. Set your hooks and `permission` rules again in your Claude Code settings.
 - Notes that omo saved stay in `~/.omo/memory`.
 - Scripts that read `PI_SESSION_ID` or `PI_REASONING_LEVEL` find `CLAUDE_CODE_SESSION_ID` and `CLAUDE_EFFORT` in their place.
 

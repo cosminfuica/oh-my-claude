@@ -69,6 +69,7 @@ async function session({ home, claude, store }, id, env = {}) {
     settings: { read: async () => undefined },
     session: {
       id: async () => id,
+      model: async () => 'claude-opus-5-6',
       cwd: async () => home,
       info: async () => ({ transcriptPath: `${claude}/projects/-w/s1.jsonl` }),
     },
@@ -101,7 +102,12 @@ async function session({ home, claude, store }, id, env = {}) {
       delete: async (key) => store.delete(key),
     },
     clock: { now: async () => Date.now(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) },
-    agent: { spawn: async (request) => (world.spawned.push(request), { agentId: 'agent-1' }), list: async () => [] },
+    plugin: { root: dirname(hooks) },
+    agent: {
+      register: async () => ({}),
+      spawn: async (request) => (world.spawned.push(request), { agentId: 'agent-1' }),
+      list: async () => [],
+    },
     tool: { call: async () => ({}) },
     ui: { log: (text, options) => void (options?.to === 'debug' ? world.debug : world.logs).push(text) },
   }
@@ -250,6 +256,71 @@ test('two sessions that write at once wait for each other', async () => {
   assert.ok(['rule of s0', 'rule of s1'].every((rule) => agreements.includes(rule)))
   const saved = (await history(both[0], me.folder, 'ls-tree', '--name-only', 'HEAD')).split('\n')
   assert.equal(saved.filter((name) => /^s\d-\d\.md$/.test(name)).length, 6)
+})
+
+/**
+ * Another session writes the store, which `meanwhile` does. As the engine does then, the next calls for a key are
+ * refused, and the one after them waits and gets in.
+ */
+function busy({ $ }, call, prefix, times, meanwhile = () => {}) {
+  const { [call]: real } = $.store
+  $.store[call] = async (key, ...given) => {
+    if (!key.startsWith(prefix) || times < 0) return real(key, ...given)
+    meanwhile(key)
+    if (times-- === 0) return real(key, ...given)
+    throw new Error(`$.store.${call} failed: Lock file is already being held`)
+  }
+}
+
+test('a store that other sessions keep busy neither fails a change nor holds up the next one', async () => {
+  const me = await person({ 'a.md': NOTE('a') })
+  const one = await session(me, 's1')
+  const { $, modules } = one
+  let now = Date.now()
+  $.clock = { now: async () => now, sleep: async (ms) => void (now += ms) }
+  busy(one, 'get', 'memory_turn', 2)
+  busy(one, 'set', 'memory_turn', 2)
+  busy(one, 'delete', 'memory_turn', 2)
+  const first = await modules.agreementsCommand($, me.folder, 'add ask first')
+  assert.match(first.text, /committed locally/)
+  assert.match(first.context[0], /ask first/)
+  const from = now
+  assert.match((await modules.agreementsCommand($, me.folder, 'add test first')).text, /committed locally/)
+  assert.equal(now, from)
+
+  busy(one, 'delete', 'memory_turn', Infinity)
+  assert.match((await modules.agreementsCommand($, me.folder, 'add keep it short')).text, /committed locally/)
+  now += 60_001
+  assert.match((await modules.agreementsCommand($, me.folder, 'add no slang')).text, /committed locally/)
+})
+
+test('a busy store loses neither how a run ended nor what the other session wrote', async () => {
+  const me = await person({ 'a.md': NOTE('a') })
+  const one = await session(me, 's1')
+  // The other session counts one run more each time.
+  const other = (count, failures) => (key) => {
+    count += 1
+    const version = (me.store.get(key)?.version ?? 0) + 1
+    me.store.set(key, { value: { count, failures, covered: { s2: count } }, version })
+  }
+  busy(one, 'set', 'memory_runs', 2, other(0, 0))
+  const failure = await dream(one, me.folder, async (copy) => {
+    await rm(copy, { recursive: true })
+    busy(one, 'set', 'memory_runs', 2, other(4, 1))
+  })
+  assert.match(failure, /^memory: dream-run-4 failed: /)
+  const { failures, covered } = await one.modules.runLedger(one.$, me.folder)
+  assert.deepEqual([failures, covered], [2, { s2: 7 }])
+
+  one.debug.length = 0
+  const none = await dream(one, me.folder, async (copy) => {
+    await writeFile(`${copy}/tabs.md`, NOTE('tabs'))
+    busy(one, 'set', 'memory_runs', 2, other(10, 0))
+  })
+  assert.equal(none, '')
+  const { lastDreamAt, lastSuccessAt: _, ...ledger } = await one.modules.runLedger(one.$, me.folder)
+  assert.ok(lastDreamAt > 0)
+  assert.deepEqual(ledger, { count: 13, failures: 0, covered: { s2: 13, s1: 1 } })
 })
 
 test('what a crashed session left does not stop the history, a fresh lock file is respected', async () => {

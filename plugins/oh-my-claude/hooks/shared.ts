@@ -1,4 +1,4 @@
-import type { EngineInterface, PromptOrigin, ToolCallResult } from 'claude-code'
+import type { EngineInterface, ToolCallResult } from 'claude-code'
 
 /** A tool call that ran, as opposed to one that was refused. */
 export type ToolAnswer = Extract<ToolCallResult, { deny?: undefined }>
@@ -9,8 +9,12 @@ export const STATE_DIR = '.oh-my-claude'
 export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /** True for a prompt a person sent, false for notifications, peers, schedules and this plugin. */
-export const isHuman = (origin: PromptOrigin): boolean =>
-  origin.kind === 'composer' || origin.kind === 'bridge' || origin.kind === 'sdk'
+export const isHuman = ({ kind }: { readonly kind: string }): boolean =>
+  kind === 'composer' || kind === 'bridge' || kind === 'sdk'
+
+/** Whether the prompt box holds a message again. Claude Code puts it there trimmed, on lines of its own above the draft. */
+export const isBackIn = (box: string, message: string): boolean =>
+  message.trim() !== '' && `\n${box.trim()}\n`.includes(`\n${message.trim()}\n`)
 
 export async function sha256(text: string): Promise<string> {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))

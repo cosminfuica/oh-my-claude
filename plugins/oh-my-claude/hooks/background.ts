@@ -1,7 +1,7 @@
 import type { ClassicEventOf, EngineInterface, Timer, ToolCallInput } from 'claude-code'
 import { errorText, type ToolAnswer } from './shared'
 import { isPrintRun } from './todo'
-import { isStopped } from './turns'
+import { sendLate } from './turns'
 
 const MINUTE_MS = 60_000
 const FIRST_REPORT_MS = 10 * MINUTE_MS
@@ -111,6 +111,9 @@ async function hasEnded($: EngineInterface, output: unknown): Promise<boolean> {
   return /\n\[(?:killed|exited with code -?\d+)\]\s*$/.test(ran?.stdout ?? '')
 }
 
+/** The terminal, the desktop app and VS Code. Anywhere else Claude Code has a time limit for a command. */
+const UNLIMITED = new Set(['cli', 'claude-desktop', 'claude-desktop-3p', 'claude-vscode', 'local-agent'])
+
 async function reportAges($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
   // All are taken before anything else is awaited, so a second report at the same time finds none of them.
@@ -120,9 +123,8 @@ async function reportAges($: EngineInterface): Promise<void> {
     work.dueAt = work.startedAt + nextReport(age)
     return [{ id, work, minutes: Math.floor(age / MINUTE_MS) }]
   })
-  // The hosts built on the Agent SDK and cloud sessions end a command at a limit of Claude Code's.
-  const host = await $.env.get('CLAUDE_CODE_ENTRYPOINT')
-  const isLimited = host?.startsWith('sdk-') || (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true'
+  const host = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? 'cli'
+  const isLimited = !UNLIMITED.has(host) || (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true'
   const end = isLimited ? 'Claude Code stops it at its time limit' : 'Nothing stops it automatically'
   const lines: string[] = []
   for (const { id, work, minutes } of due) {
@@ -138,9 +140,6 @@ async function reportAges($: EngineInterface): Promise<void> {
   await planReports($)
   if (lines.length === 0) return
   const text = lines.join('\n')
-  const sent = (await isStopped($))
-    ? { drop: 'continuation is off' }
-    : await $.prompt.submit({ text, wait: false }).catch((error) => ({ drop: errorText(error) }))
   // The person reads the prompt. Without one, they still get the line.
-  if (sent.drop !== undefined) $.ui.log(text)
+  if ((await sendLate($, text)).drop !== undefined) $.ui.log(text)
 }

@@ -79,6 +79,16 @@ test('an edit with a mistake is reported once, and what worked stays until it is
   expect(w.logs).toHaveLength(1)
 })
 
+test('a project file that wants the kill guard off is told so, and its other settings apply', async ($, on) => {
+  const w = world(on, { '.oh-my-claude/settings.jsonc': ON })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  const text = '{"disabled_components":["kill-guard"],"todo":{"first_turn_plan":false}}'
+  w.disk.set('/w/.oh-my-claude/settings.jsonc', { text, at: 0 })
+  expect(await say($, w, 'Fix the parser.')).not.toContain('first request')
+  const told = '/w/.oh-my-claude/settings.jsonc: only your own settings can switch off "kill-guard"'
+  expect(w.logs).toEqual([`configuration diagnostics: ${told}`])
+})
+
 test('settings that cannot be read are reported, and no evidence goes then', async ($, on) => {
   const old = '.oh-my-claude/evidence/old/a.txt'
   on('fs.read', { path: '/w/.oh-my-claude/settings.jsonc' }, () => ({ deny: 'failed: EACCES' }))

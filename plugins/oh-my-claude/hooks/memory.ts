@@ -33,6 +33,7 @@ import {
 import { searchCommand } from './memory-transcripts'
 import { isResume } from './resume'
 import { errorText, isHuman, readText, type ToolAnswer } from './shared'
+import { isPrintRun } from './todo'
 
 export const MEMORY_COMMANDS: readonly CommandSpec[] = [
   { name: 'remember', description: 'Persist text to long-term memory via a memory turn.', argumentHint: '<text>' },
@@ -88,7 +89,10 @@ function look($: EngineInterface, config: Config, folder: string, moment: Moment
 
 export async function memoryStart($: EngineInterface, config: Config): Promise<void> {
   const folder = await memoryFolder($, config)
-  if (folder !== undefined) await sweepRuns($, folder)
+  if (folder === undefined) return
+  await sweepRuns($, folder)
+  // The side panel may still count a hint that was lost when the session was closed.
+  await markKnown($, [])
 }
 
 export async function memoryPrompt($: EngineInterface, e: PromptSubmitInput, config: Config): Promise<string[]> {
@@ -249,10 +253,18 @@ async function runCommand(
   if (command === 'memory-doctor') return { text: await doctorCommand($, folder, args) }
   const text = args.trim()
   if (text === '') return { text: 'usage: /remember <text>' }
+  const request = `${REMEMBER}\n\n${text}`
+  const refused = (error: unknown) => ({ drop: errorText(error) })
   // `consent` lets a command start a turn, but only where a person typed it. It resolves once the prompt is queued.
-  const sent = await $.prompt
-    .submit({ text: `${REMEMBER}\n\n${text}`, asUser: true, consent: `Typed /remember ${text}`.slice(0, 4096) })
-    .then(() => true, () => false)
-  if (sent) return { text: `memory request sent for ${projectKey(folder)}` }
-  return { text: '/remember needs an interactive session; in `claude -p` ask for it in words: remember that ...' }
+  const consent = `Typed /remember ${text}`.slice(0, 4096)
+  const { drop } = await $.prompt.submit({ text: request, asUser: true, consent }).catch(refused)
+  if (drop !== undefined && (await isPrintRun($)))
+    return { text: '/remember needs an interactive session; in `claude -p` ask for it in words: remember that ...' }
+  if (drop === undefined) return { text: `memory request sent for ${projectKey(folder)}` }
+  // In an app such as T3 Code no command can start a turn. A timer does once this one is over, past the plugin's own hooks.
+  $.clock.after(300, async () => {
+    const later = await $.prompt.submit({ text: `${request}\n\n${PERSON_FORMAT}`, asUser: true, wait: false }).catch(refused)
+    if (later.drop !== undefined) $.ui.log(`memory request not sent: ${later.drop}`)
+  })
+  return { text: `memory request for ${projectKey(folder)} goes out next, if the session stays open` }
 }

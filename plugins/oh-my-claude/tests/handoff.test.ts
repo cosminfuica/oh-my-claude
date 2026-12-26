@@ -331,6 +331,19 @@ test('outside the terminal /handoff leaves the brief in a file, without keys and
   expect(live.loads).toEqual([])
 })
 
+test('the brief passes over a dot, which only asks to go on', async ($, on) => {
+  const { live, turn } = session(on, 412_345, [])
+  const said = (text: string) => ({ role: 'user' as const, text, toolUses: [] })
+  live.messages.push(said('fix the parser'), said('.'))
+  await turn($, '.')
+  await handoff($, '')
+  expect(live.read(FILE)).toContain('\n\nLast request:\nfix the parser\n')
+  await turn($, 'rename it')
+  await turn($, '.')
+  await handoff($, '')
+  expect(live.read(FILE)).toContain('\n\nLast request:\nrename it\n')
+})
+
 test('the brief has the newest request, however long, and the files from before a compaction', async ($, on) => {
   const { live, turn } = session(on, 412_345, [])
   await turn($, 'small request')

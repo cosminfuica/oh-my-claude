@@ -1,7 +1,8 @@
 import type { ApiMessage, EngineInterface } from 'claude-code'
+import { update } from 'claude-code'
 import type { MemoryActivity } from '../types'
 import type { Config } from './config'
-import { modelFor } from './delegation'
+import { answerModel } from './delegation'
 import { clip, type Moment, momentsSince, type Nudge, nudgeProblem, renderNudge, renderReseed, renderWake, TOOLS } from './memory-kibitzer'
 import { planQueries, rankNotes, toolTexts } from './memory-search'
 import { redact } from './memory-secrets'
@@ -22,7 +23,8 @@ const KNOWN = { plugin: 'oh-my-claude', key: 'memory_known' } as const
 
 /**
  * What the advisor holds for one session.
- * shortcut: a hint that waits is lost when the session ends, upgrade when hints of short sessions matter.
+ * shortcut: a hint that waits is lost when the session ends, and looked for again after a resume. Keep it with the
+ * conversation if that costs too many calls.
  */
 const freshMind = (session: string) => ({
   session,
@@ -44,13 +46,16 @@ let mind = freshMind('')
 
 async function mindOf($: EngineInterface): Promise<Mind> {
   const session = await $.session.id()
-  if (mind.session !== session) mind = freshMind(session)
+  if (mind.session !== session) {
+    mind = freshMind(session)
+    if ((await $.state.get(ACTIVITY)).value?.waiting) await report($, () => ({ waiting: 0 }))
+  }
   return mind
 }
 
 async function report($: EngineInterface, change: (now: MemoryActivity) => Partial<MemoryActivity>): Promise<void> {
-  const now = (await $.state.get(ACTIVITY)).value ?? { wakes: 0, waiting: 0, surfaced: 0 }
-  await $.state.set(ACTIVITY, { ...now, ...change(now) }, { lasts: 'transcript' })
+  const none = { wakes: 0, waiting: 0, surfaced: 0 }
+  await update($, ACTIVITY, (now = none) => ({ ...now, ...change(now) }), { lasts: 'transcript' })
 }
 
 /** Notes this session has shown or read. They are never a hint again. */
@@ -65,8 +70,9 @@ export async function markKnown($: EngineInterface, paths: readonly string[]): P
   now.held = now.held.filter(({ path }) => !paths.includes(path))
   if (now.held.length < waiting) await report($, () => ({ waiting: now.held.length }))
   const known = await knownNotes($)
+  // Claude may read several notes at once.
   if (paths.some((path) => !known.has(path)))
-    await $.state.set(KNOWN, [...new Set([...known, ...paths])], { lasts: 'transcript' })
+    await update($, KNOWN, (before = []) => [...new Set([...before, ...paths])], { lasts: 'transcript' })
 }
 
 /** Remembers what the conversation is about. Call it for every prompt and tool call of the main conversation. */
@@ -98,12 +104,12 @@ async function wake($: EngineInterface, config: Config, folder: string, now: Min
   const queries = planQueries(now.prompts, now.tools.flat())
   if (max === 0 || queries.length === 0) return
   const notes = (await readNotes($, folder)).filter((note) => note.path !== AGREEMENTS)
-  const known = await knownNotes($)
+  const known = new Set([...(await knownNotes($)), ...now.held.map(({ path }) => path)])
   const candidates = rankNotes(notes, queries, max, known).filter(({ path }) => !now.offered.has(path))
   const startedAt = await $.clock.now()
   now.shownAt = now.shownAt.filter((at) => at > startedAt - COOLDOWN.ms)
   if (candidates.length === 0 || now.shownAt.length >= COOLDOWN.wakes || startedAt < now.quietUntil) return
-  const model = await modelFor($, 'quick', config)
+  const model = await answerModel($, config)
   if (model === undefined) return
 
   const { moments, cursor } = momentsSince(await $.session.messages(), now.cursor)
@@ -121,29 +127,29 @@ async function wake($: EngineInterface, config: Config, folder: string, now: Min
   const before = startsAnew ? [] : now.talk
   now.talk = before
   for (const { path } of candidates) now.offered.add(path)
-  await report($, ({ wakes }) => ({ wakes: wakes + 1, lastWakeAt: startedAt }))
 
   const accepted: Nudge[] = []
   const failure = await converse($, config, now, { model, text, notes, known, accepted, startedAt }).catch(errorText)
+  // The person has moved on to another conversation meanwhile.
+  if (now !== (await mindOf($))) return
+  const endedAt = await $.clock.now()
+  await report($, ({ wakes }) => ({ wakes: wakes + 1, lastWakeAt: endedAt, hasFailed: failure !== undefined }))
   if (failure !== undefined) {
     now.talk = before
     for (const { path } of candidates) now.offered.delete(path)
     now.failures += 1
     const wait = Math.min(300_000, 1000 * 2 ** (now.failures - 1)) * (0.5 + 0.5 * Math.random())
-    now.quietUntil = (await $.clock.now()) + Math.max(1000, wait)
+    now.quietUntil = endedAt + Math.max(1000, wait)
     $.ui.log(`memory: Kibitzer: ${failure}`, { to: 'debug' })
-    await report($, () => ({ hasFailed: true }))
     if (now.failures === 3) $.ui.log(gateFailed(failure))
     return
   }
-  if (now.failures > 0) await report($, () => ({ hasFailed: false }))
   now.failures = 0
   now.cursor = cursor
   const readMeanwhile = await knownNotes($)
   const hints = accepted.filter(({ path }) => !readMeanwhile.has(path))
   if (hints.length === 0) return
   now.shownAt.push(startedAt)
-  await markKnown($, hints.map(({ path }) => path))
   now.held.push(...hints)
   await report($, () => ({ waiting: now.held.length }))
 }
@@ -293,6 +299,7 @@ export async function takeHints($: EngineInterface): Promise<string[]> {
   const hints = now.held
   if (hints.length === 0) return []
   now.held = []
+  await markKnown($, hints.map(({ path }) => path))
   await report($, ({ surfaced }) => ({ waiting: 0, surfaced: surfaced + hints.length }))
   const lines = [...hints.map(({ hint }) => `recalled memory: ${hint}`), ...hints.map(({ path }) => path)]
   $.ui.log(['✦ Kibitzer !', ...lines].join(' · '))

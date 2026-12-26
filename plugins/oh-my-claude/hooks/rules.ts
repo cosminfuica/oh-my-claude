@@ -105,9 +105,9 @@ export async function rulesAfterTool($: EngineInterface, e: ToolCallInput, answe
 }
 
 /** The summary holds no rule texts, so each may be sent again. */
-export async function rulesCompacted($: EngineInterface): Promise<void> {
-  sent.delete('main')
-  await $.state.set(SENT, {}, { lasts: 'transcript' })
+export async function rulesCompacted($: EngineInterface, agentId: string | undefined): Promise<void> {
+  sent.delete(agentId ?? 'main')
+  if (agentId === undefined) await $.state.set(SENT, {}, { lasts: 'transcript' })
 }
 
 function stateOf(rule: Rule, have: Sent, native: Set<string>): string {

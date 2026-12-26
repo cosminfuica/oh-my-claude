@@ -253,7 +253,7 @@ describe('kill guard', () => {
     expect(await denied($, 'kill 500')).toBe(undefined)
     expect(env.OH_MY_CLAUDE_KILL_GUARD).toBe(undefined)
     world.disk.delete(OWN_SETTINGS)
-    await world.settings($, {})
+    await world.settings($, off)
     expect(await denied($, 'kill 500')).toContain('R2 PROTECTED_TARGET')
     expect(env.OH_MY_CLAUDE_KILL_GUARD).toBeDefined()
   })

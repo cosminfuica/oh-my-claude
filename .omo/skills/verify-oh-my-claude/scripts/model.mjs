@@ -6,7 +6,8 @@ import { appendFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 
 const [portFile, log] = process.argv.slice(2)
-/** Steps not yet taken: { say } or { call, input }. With `hold: true` it answers only once released. */
+/** Steps not yet taken: { say } or { call, input }. With `hold: true` it answers only once released. `tokens` is what the
+ * request is said to have had. */
 const steps = { main: [], agent: [] }
 const held = { main: [], agent: [] }
 let count = 0
@@ -14,9 +15,9 @@ let count = 0
 const textOf = (content) =>
   typeof content === 'string' ? content : (content ?? []).flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 
-function* events(model, { say, call, input = {} }) {
+function* events(model, { say, call, input = {}, tokens = 10 }) {
   const id = `lab_${++count}`
-  const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+  const usage = { input_tokens: tokens, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
   const message = { id: `msg_${id}`, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage }
   yield { type: 'message_start', message }
   const block = call ? { type: 'tool_use', id: `toolu_${id}`, name: call, input: {} } : { type: 'text', text: '' }

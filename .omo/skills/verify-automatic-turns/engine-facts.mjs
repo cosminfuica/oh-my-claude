@@ -34,7 +34,8 @@ async function scenario(play) {
 }
 
 try {
-  lab('start', ...JOB_RULES, '--allow', 'Agent', '--', '--plugin-dir', PROBE)
+  const settings = JSON.stringify({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000' } })
+  lab('start', ...JOB_RULES, '--allow', 'Agent', '--', '--plugin-dir', PROBE, '--settings', settings)
   await until('the probe', () => seen('ready'))
 
   await scenario(async () => {
@@ -42,6 +43,8 @@ try {
     const asks = await until('the first request of T1', () => seen('asks', 'T1'))
     fact('TimerPromptIsIn', "the plugin's own hook does not hear a prompt that its timer sent", !seen('heard', 'T1'))
     fact('callOff()', "at the first request the last message names the plugin, then its timer's prompt", isFramed(asks, 'T1'))
+    const turn = seen('turn', 'T1')
+    fact('callOff()', 'turn.start has said the same before that', isFramed(turn, 'T1') && turn.at <= asks.at)
   })
 
   await scenario(async (before) => {
@@ -60,6 +63,8 @@ try {
     fact('callOff()', "at the first request the last message names the plugin, then its hook's prompt", isFramed(asks, 'E1'))
     fact('callOff()', 'in a turn of the person the last message is what they typed', words.text.startsWith('words in between'))
     fact('callOff()', 'a prompt that has left the queue starts the next turn, before words typed since', asks.at < words.at)
+    const first = requests().find(({ last }) => last.includes('E1'))
+    fact('takeTyped()', 'the first request of a turn leaves out what was typed before it', !first.last.includes('words in between'))
     fact('callOff()', 'turn.start is held back until the hook on the end of the turn before is done', seen('turn', 'E1').at >= done)
     fact('HookHearsOwnPrompt', 'the hook hears a prompt that waits only once the turn in front is over', seen('heard', 'E1').at >= released)
     fact('PersonStops', 'a command runs after that and before the first request', seen('command', 'look').at < asks.at)
@@ -75,6 +80,7 @@ try {
     lab('key', '4')
     const outcome = await until('what becomes of T2', () => seen('turn', 'T2') ?? seen('dropped', 'T2'))
     fact('PersonSaysNo', 'a No leaves a waiting prompt in the queue', outcome.event === 'turn')
+    fact('noteRefusal()', 'the signal of the call tells of a No before its turn is over, and session.stop does not', seen('cut')?.at <= seen('end')?.at && !seen('stop'))
   })
 
   await scenario(async (before) => {
@@ -88,7 +94,7 @@ try {
     lab('release')
     const automatic = await until('the turn of T3', () => seen('turn', 'T3'))
     fact('PersonWrites', 'the hook hears typed words while a turn runs', heard.at < seen('end').at)
-    fact('TheirTurnStarts', 'typed words go before a prompt that waited already', seen('turn', 'second words')?.at < automatic.at)
+    fact('TheirPromptLeaves', 'typed words go before a prompt that waited already', seen('turn', 'second words')?.at < automatic.at)
   })
 
   await scenario(async (before) => {
@@ -128,8 +134,31 @@ try {
     lab('release')
     await until('the turn of T4', () => seen('turn', 'T4'))
     fact('CompactingStarts', 'the hook does not hear /compact, and a prompt waits until it is over', waits && !seen('heard', '/compact'))
-    fact('IsOccupied', 'a compaction beside an agent has the status of an agent alone', alone.text === beside.text)
+    fact('TimerAsks', 'a compaction beside an agent has the status of an agent alone', alone.text === beside.text)
   })
+
+  for (const isRefused of [false, true])
+    await scenario(async (before) => {
+      const [first, second] = isRefused ? ['refused E3', 'L2'] : ['E2', 'L1']
+      answers([{ say: 'one', hold: true }, { say: 'two', hold: true }])
+      lab('type', 'turn one')
+      await asked(before + 1)
+      probe(`end ${first}`)
+      lab('type', 'turn two')
+      await until('the hook on the typed words', () => seen('heard', 'turn two'))
+      lab('release')
+      await asked(before + 2)
+      // Turn two runs, and the prompt from the end of turn one waits behind it.
+      probe(`late 100 ${second}`)
+      await until(`${second} in the queue`, () => seen('sent', second))
+      lab('release')
+      await until(`the answer to ${second}`, () => seen('entered', second))
+      await sleep(500)
+      const asks = seen('asks', second)
+      if (isRefused) return fact('ownTurn()', 'when a hook refuses one of the prompts that wait behind a turn, the others start none', !asks)
+      fact('ownTurn()', 'the prompts that wait behind a turn become one turn, named by the last', asks && !seen('asks', first))
+      fact('takeTyped()', 'a prompt is in before the request that takes it in', seen('entered', second).at <= asks?.at)
+    })
 
   await scenario(async (before) => {
     probe('abort')
@@ -139,15 +168,76 @@ try {
   })
 
   await scenario(async (before) => {
-    answers([{ say: 'never seen', hold: true }])
+    answers([{ say: 'never seen', hold: true }, { call: 'Bash', input: { command: 'sleep 1', description: 'short wait' }, hold: true }])
     lab('type', 'work')
     await asked(before + 1)
     probe('timer 100 T5')
-    probe('timer 4000 T6')
+    probe('timer 5000 T6')
     await until('T5 in the queue', () => seen('sent', 'T5'))
+    lab('type', 'typed before Esc')
+    await until('the hook on those words', () => seen('heard', 'typed before Esc'))
     lab('key', 'Escape')
+    await asked(before + 2)
+    lab('type', 'typed after Esc')
+    await until('the hook on those words', () => seen('heard', 'typed after Esc'))
+    const released = Date.now()
+    lab('release')
     await until('T5 and T6', () => ['T5', 'T6'].every((text) => seen('dropped', text) ?? seen('turn', text)))
-    fact('left out', 'Esc empties the queue, and Claude Code refuses automatic prompts after it', !seen('turn', 'T5') && !seen('turn', 'T6'))
+    const isHeld = !seen('turn', 'T5') && !seen('turn', 'T6')
+    const reads = requests()[before + 2]
+    const isRead = reads?.last.includes('typed after Esc')
+    const row = seen('row', 'typed after Esc')
+    fact('noteDelivery()', 'words typed over a turn come in by a row, just before the request that has them', isRead && row?.at >= released && row.at <= reads.at)
+    fact('PersonPressesEsc', 'Esc empties the queue, and Claude Code refuses automatic prompts after it', isHeld)
+    fact('noteStop()', 'that is so although words that were typed before Esc have a turn', isHeld && seen('turn', 'typed before Esc'))
+    fact('startTurn()', 'and although that turn reads words that were typed after Esc', isHeld && isRead)
+  })
+
+  await scenario(async () => {
+    probe('slow 2500')
+    lab('type', 'turn three')
+    await until('the end of turn three', () => seen('end'))
+    lab('type', 'turn four')
+    await until('the hook on turn four', () => seen('heard', 'turn four'))
+    lab('key', 'Escape')
+    const { at } = await until('the hook on Esc', () => seen('stop'))
+    const [, end] = await until('the end of turn four', () => (noted().filter(({ event }) => event === 'end').length > 1 ? noted().filter(({ event }) => event === 'end') : undefined))
+    const done = seen('end is done').at
+    fact('noteStop()', 'the hook hears Esc at once, also while one on the end of the turn before works', at < done)
+    fact('noteTurnEnd()', 'it hears of the end of the stopped turn only after that', end.at >= done)
+    fact('turn.step', 'the first request of a turn that Esc stopped before it is told as over', seen('is over') && !seen('asks', 'turn four'))
+    // The message is back in the prompt box.
+    lab('key', 'C-u')
+  })
+
+  await scenario(async (before) => {
+    probe('keep old')
+    answers([{ say: 'never seen', hold: true }])
+    lab('type', 'turn five')
+    await asked(before + 1)
+    probe('keep new')
+    await until('the second value', () => noted().filter(({ event, text }) => event === 'command' && text.startsWith('keep')).length > 1)
+    lab('key', 'Escape')
+    const { text } = await until('what Claude Code puts back', () => seen('puts back'))
+    fact('state.set', 'with a message that it takes back Claude Code puts back what the plugin kept, and says what stood there', text === 'old over new')
+    lab('key', 'C-u')
+  })
+
+  await scenario(async (before) => {
+    answers([{ say: 'one', tokens: 195_000 }, { say: '<summary>They count lamps.</summary>', hold: true }])
+    probe('end E4')
+    lab('type', 'turn six')
+    await asked(before + 2)
+    lab('type', 'typed in the compaction')
+    await until('the hook on those words', () => seen('heard', 'typed in the compaction'))
+    const isBegun = seen('turn', 'E4') !== undefined && !seen('asks', 'E4')
+    lab('release')
+    await asked(before + 3)
+    const row = seen('row', 'typed in the compaction')
+    const reads = requests()[before + 2]
+    const isIn = reads.last.includes('E4') && reads.last.includes('typed in the compaction')
+    fact('CompactionTakesIn', 'words typed in a compaction before the first request of a turn are in that request', isBegun && isIn)
+    fact('noteDelivery()', 'their row comes before the plugin hears of that request', row?.at <= noted().find(({ event, at }) => event === 'asks' && at >= row?.at)?.at)
   })
 
   console.log(execFileSync('claude', ['--version'], { encoding: 'utf8' }).trim())

@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 import { adoptNotes, commitNotes, inTurn, secretRefusal } from './memory-history'
-import { AGREEMENTS, parseNote, pointTo } from './memory-store'
+import { AGREEMENTS, AGREEMENTS_LINE, parseNote, pointTo } from './memory-store'
 import { errorText, sha256, textIfThere } from './shared'
 
 export type Agreement = {
@@ -200,5 +200,5 @@ function indexLine(items: readonly Agreement[]): string {
   const texts = sorted(items).map((item) => (item.status === 'needs-human' ? `NEEDS-HUMAN: ${item.text}` : item.text))
   const all = texts.join('; ')
   const short = all.length <= 400 ? all : `${all.slice(0, 399)}…`
-  return `- [Agreements](${AGREEMENTS}) — standing agreements with your person, read the file before you act: ${short || 'none'}`
+  return `${AGREEMENTS_LINE}, read the file before you act: ${short || 'none'}`
 }

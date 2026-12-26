@@ -1,6 +1,6 @@
 ---
 name: reflection
-description: Background agent that reflects on recent conversations to update the project's memory. The plugin starts it; do not start it yourself.
+description: "Background agent that reflects on recent conversations to update the project's memory. The plugin starts it; do not start it yourself."
 tools: Read, Grep, Edit, Write
 model: sonnet
 effort: low

@@ -26,7 +26,7 @@ import {
   tasksOf,
   withoutColor,
 } from './todo-calls'
-import { mayContinue, type NextTurn } from './turns'
+import { dropTurn, isOwed, mayContinue, type NextTurn } from './turns'
 
 type Task = TodoPhase['tasks'][number]
 
@@ -335,6 +335,9 @@ export function asksQuestion(answer: string): boolean {
   return /[?？]["'`*_)\]}’”]*(?:\s|$)/.test(last)
 }
 
+/** The last reminder. */
+let reminder: NextTurn | undefined
+
 export async function todoTurnEnd(
   $: EngineInterface,
   e: TurnCompleteInput,
@@ -353,20 +356,23 @@ export async function todoTurnEnd(
   const last = (await $.state.get(NUDGES)).value ?? NO_NUDGES
   // A task that is no longer open is progress, so only turns that closed none count in a row. New tasks are not.
   const { count, isTold } = last.open.some((task) => !open.includes(task)) ? NO_NUDGES : last
-  if (count >= NUDGE_LIMIT) {
+  // One that still waits behind another turn was no try yet.
+  const tried = isOwed(reminder) ? Math.max(0, count - 1) : count
+  if (tried >= NUDGE_LIMIT) {
     if (isTold) return undefined
     await $.state.set(NUDGES, { ...last, isTold: true }, { lasts: 'transcript' })
     $.ui.log(
-      `Agent stopped with ${open.length} open todo ${open.length === 1 ? 'task' : 'tasks'} (Now: ${now}): ${count} automatic continuations in a row ended without closing a task. Reply to resume it, or close the work with /todo done or /todo drop.`,
+      `Agent stopped with ${open.length} open todo ${open.length === 1 ? 'task' : 'tasks'} (Now: ${now}): ${tried} automatic continuations in a row ended without closing a task. Reply to resume it, or close the work with /todo done or /todo drop.`,
     )
     return undefined
   }
-  await $.state.set(NUDGES, { count: count + 1, isTold: false, open }, { lasts: 'transcript' })
-  const final = count + 1 === NUDGE_LIMIT ? 'Second and final reminder. ' : ''
-  return {
+  await $.state.set(NUDGES, { count: tried + 1, isTold: false, open }, { lasts: 'transcript' })
+  const final = tried + 1 === NUDGE_LIMIT ? 'Second and final reminder. ' : ''
+  reminder = {
     shown: `Continue the open todo work: ${now}`,
     hidden: `${final}The turn ended with open todo work and no question to the user. Ask: ${ask}. Now: ${now}. Next: ${next}. Either continue the next open task now with real tool calls, or mark it done/dropped via the todo tool and tell the user in one sentence why you stopped. Do not restate the plan.`,
   }
+  return reminder
 }
 
 export async function todoCompacted($: EngineInterface): Promise<string[]> {
@@ -452,6 +458,8 @@ export async function todoCommand($: EngineInterface, e: CommandRunInput): Promi
   const say = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
   const commit = async (phases: TodoPhase[], action: string, text: string, isRemoval = false) => {
     await $.state.set(TODOS, phases, { lasts: 'transcript' })
+    // An app such as T3 Code runs a command only after the turn, and then the next reminder waits already.
+    if (isOwed(reminder) && !tasksOf(phases).some(isOpen)) dropTurn()
     return { ...say(text), context: [userEdit(`/todo ${action}`, phases, isRemoval)] }
   }
   const count = (phases: readonly TodoPhase[]) => `${phases.length} phase(s), ${tasksOf(phases).length} task(s)`
@@ -485,7 +493,9 @@ export async function todoCommand($: EngineInterface, e: CommandRunInput): Promi
     case 'copy': {
       if (before.length === 0) return say('No todos to copy.')
       const copied = await $.ui.copy({ text: `${todoMarkdown(before)}\n` })
-      return say(copied.isCopied ? 'Copied todos as Markdown to clipboard.' : `Not copied: ${copied.reason}`)
+      if (copied.isCopied) return say('Copied todos as Markdown to clipboard.')
+      const reason = copied.reason === 'no-surface' ? 'this app has no clipboard for it. /todo export writes a file' : copied.reason
+      return say(`Not copied: ${reason}`)
     }
     case 'export': {
       if (before.length === 0) return say('No todos to export.')

@@ -95,7 +95,8 @@ async function readFiles($: EngineInterface): Promise<void> {
 async function openPanel($: EngineInterface, config: Config): Promise<string | undefined> {
   const opened = await $.ui.open({ id: PANEL, title: 'Oh My Claude', columns: PANEL_COLUMNS })
   await refreshFiles($, config)
-  return opened.isPlaced ? undefined : opened.reason
+  if (opened.isPlaced) return undefined
+  return opened.reason.startsWith('no-surface') ? 'This app cannot show the side panel.' : opened.reason
 }
 
 /** Opens the panel as the first surface arrives. Without one, `claude -p` would report a pane nobody can see. */

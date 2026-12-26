@@ -34,14 +34,14 @@ Appealing to, briefing, or explaining anything to the plan reviewer is strictly 
 To get another review round after editing the plan, spawn a NEW plan-reviewer task. Do not attempt to revive or message the completed session.
 </system-reminder>`
 
+const isForMemory = (name: string): boolean => MEMORY_AGENTS.some((agent) => agent === `oh-my-claude:${name}`)
+
 /** Whether an agent exists only because the person's settings name it, under `categories` or `agents`. */
-export const isOwn = (name: string): boolean => !Object.hasOwn(RUNGS, name)
+export const isOwn = (name: string): boolean => !Object.hasOwn(RUNGS, name) && !isForMemory(name)
 
 /** The agents that Claude may start: the bundled ones, then the person's own. */
 export const agentNames = (config: Config): string[] =>
-  [...new Set([RUNGS, config.categories, config.agents].flatMap(Object.keys))].filter(
-    (name) => !MEMORY_AGENTS.some((agent) => agent === `oh-my-claude:${name}`),
-  )
+  [...new Set([RUNGS, config.categories, config.agents].flatMap(Object.keys))].filter((name) => !isForMemory(name))
 
 /** A reviewer takes the model and effort that the person gives its category, as in omo. The gate keeps its own effort. */
 function laneOf(config: Config, name: string): AgentSettings {
@@ -55,12 +55,17 @@ export const settingsOf = (config: Config, name: string): AgentSettings => ({
   ...config.agents[name],
 })
 
+/** A text for a regular expression that finds just this text. */
+const quoted = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 export function excludedBy(model: string, patterns: readonly string[]): string | undefined {
-  const id = ALIASES[model] ?? model
+  const bare = model.replace(/\[1m\]$/i, '')
+  const id = ALIASES[bare] ?? bare
+  const names = [model, id, `anthropic/${id}`, ...Object.keys(ALIASES).filter((alias) => ALIASES[alias] === id)]
   return patterns.find((pattern) => {
     const parts = pattern.trim().split('*')
-    const wanted = new RegExp(`^${parts.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i')
-    return pattern.trim() !== '' && [model, id, `anthropic/${id}`].some((name) => wanted.test(name))
+    const wanted = new RegExp(`^${parts.map(quoted).join('.*')}$`, 'i')
+    return pattern.trim() !== '' && names.some((name) => wanted.test(name))
   })
 }
 
@@ -71,12 +76,14 @@ export function choicesOf(name: string, config: Config): Rung[] {
   return [...(model ? [[model] as const] : []), ...(RUNGS[isOwn(name) ? OWN_AGENT_BASE : name] ?? [])]
 }
 
-/** The models the settings leave for an agent. */
-export const rungsOf = (name: string, config: Config): Rung[] =>
-  choicesOf(name, config).filter(([one]) => excludedBy(one, config.exclude_models) === undefined)
+/** The models the settings leave for an agent. `inherit` stands for `parent`, the model of whoever starts it. */
+export const rungsOf = (name: string, config: Config, parent: string): Rung[] =>
+  choicesOf(name, config).filter(
+    ([one]) => excludedBy(one === 'inherit' ? parent : one, config.exclude_models) === undefined,
+  )
 
-export const isUsable = (name: string, config: Config): boolean =>
-  !settingsOf(config, name).disable && rungsOf(name, config).length > 0
+export const isUsable = (name: string, config: Config, parent: string): boolean =>
+  !settingsOf(config, name).disable && rungsOf(name, config, parent).length > 0
 
 const MAX_PROMPT_BYTES = 256 * 1024
 
@@ -106,33 +113,43 @@ async function promptAppend($: EngineInterface, name: string, value: string | un
   return undefined
 }
 
+/** Registers an agent as its file has it, but on this model and with what the settings change. */
+export async function registerAgent(
+  $: EngineInterface,
+  name: string,
+  [model, effort]: Rung,
+  settings: AgentSettings = {},
+): Promise<void> {
+  const file = await $.fs.read(`${$.plugin.root}/agents/${isOwn(name) ? OWN_AGENT_BASE : name}.md`)
+  const [, head = '', body = ''] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(file) ?? []
+  const field = (key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(head)?.[1]
+  const names = (key: string) => field(key)?.split(', ')
+  const description = isOwn(name) ? `Tasks of the kind "${name}".` : JSON.parse(field('description') ?? '""')
+  await $.agent.register({
+    name,
+    description: settings.description ?? (description as string),
+    prompt: [settings.prompt ?? body.trim(), await promptAppend($, name, settings.prompt_append)]
+      .filter(Boolean)
+      .join('\n\n'),
+    model,
+    effort: settings.effort ?? effort ?? field('effort'),
+    ...(field('tools') && { tools: names('tools') }),
+    ...(field('disallowedTools') && { disallowedTools: names('disallowedTools') }),
+    ...(field('omitClaudeMd') && { omitClaudeMd: true as const }),
+  })
+}
+
 /** Registers the bundled agents again where the person's settings change them, and adds the person's own. */
 export async function delegationStart($: EngineInterface, config: Config): Promise<void> {
+  const current = await $.session.model()
   for (const name of agentNames(config)) {
     const settings = settingsOf(config, name)
-    const [model, effort] = rungsOf(name, config)[0] ?? []
-    if (settings.disable || model === undefined) continue
-    if (Object.keys(settings).length === 0 && model === RUNGS[name]?.[0]?.[0]) continue
-    const file = await $.fs.read(`${$.plugin.root}/agents/${isOwn(name) ? OWN_AGENT_BASE : name}.md`)
-    const [, head = '', body = ''] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(file) ?? []
-    const field = (key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(head)?.[1]
-    const names = (key: string) => field(key)?.split(', ')
-    const description = isOwn(name) ? `Tasks of the kind "${name}".` : JSON.parse(field('description') ?? '""')
-    const spec = {
-      name,
-      description: settings.description ?? (description as string),
-      prompt: [settings.prompt ?? body.trim(), await promptAppend($, name, settings.prompt_append)]
-        .filter(Boolean)
-        .join('\n\n'),
-      model,
-      effort: settings.effort ?? effort ?? field('effort'),
-      ...(field('tools') && { tools: names('tools') }),
-      ...(field('disallowedTools') && { disallowedTools: names('disallowedTools') }),
-      ...(field('omitClaudeMd') && { omitClaudeMd: true as const }),
-    }
-    await $.agent
-      .register(spec)
-      .catch((error) => $.ui.log(`The agent "${name}" of your settings was not added: ${errorText(error)}`))
+    const [rung] = rungsOf(name, config, current)
+    if (settings.disable || rung === undefined) continue
+    if (Object.keys(settings).length === 0 && rung[0] === RUNGS[name]?.[0]?.[0]) continue
+    await registerAgent($, name, rung, settings).catch((error) =>
+      $.ui.log(`The agent "${name}" of your settings was not added: ${errorText(error)}`),
+    )
   }
 }
 
@@ -183,6 +200,17 @@ async function planTouched($: EngineInterface, e: ToolCallInput, answer: ToolAns
   return e.file_path.replaceAll('\\', '/')
 }
 
+async function notePlan($: EngineInterface, path: string): Promise<void> {
+  const key = { plugin: 'oh-my-claude', key: 'plans_touched' } as const
+  const { value: plans = [], version } = await $.state.get(key)
+  const count = (plans.find((plan) => plan.path === path)?.count ?? 0) + 1
+  const now = [...plans.filter((plan) => plan.path !== path), { path, count }]
+  const { isSet } = await $.state.set(key, now, { ifVersion: version, lasts: 'transcript' })
+  // Claude may read two plans at once. Then the other one was noted in between. `update()` does the same, but
+  // `npm test` loads this file without the module `claude-code`.
+  if (!isSet) await notePlan($, path)
+}
+
 export async function delegationAfterTool($: EngineInterface, e: ToolCallInput, answer: ToolAnswer): Promise<void> {
   if (e.agentId !== undefined || answer.isError) return
   if (
@@ -192,14 +220,7 @@ export async function delegationAfterTool($: EngineInterface, e: ToolCallInput, 
     await $.state.set({ plugin: 'oh-my-claude', key: 'plan_executing' }, true, { lasts: 'transcript' })
   const path = await planTouched($, e, answer)
   if (path === undefined) return
-  // shortcut: of two plans touched by parallel calls one may go unnoted. Give each plan its own state if that bites.
-  const { value: plans = [] } = await $.state.get({ plugin: 'oh-my-claude', key: 'plans_touched' })
-  const count = (plans.find((plan) => plan.path === path)?.count ?? 0) + 1
-  await $.state.set(
-    { plugin: 'oh-my-claude', key: 'plans_touched' },
-    [...plans.filter((plan) => plan.path !== path), { path, count }],
-    { lasts: 'transcript' },
-  )
+  await notePlan($, path)
 }
 
 /** Why the plan gate refuses an agent, or undefined when it is open. */
@@ -229,7 +250,14 @@ async function planGate($: EngineInterface, name: string): Promise<string | unde
 
 async function planToReview($: EngineInterface, prompt: string): Promise<{ path: string } | { deny: string }> {
   const { value: touched = [] } = await $.state.get({ plugin: 'oh-my-claude', key: 'plans_touched' })
-  const named = [...new Set((prompt.match(PLAN_FILES) ?? []).map((path) => path.replaceAll('\\', '/')))]
+  const root = await $.session.root()
+  // A name may hold what ends the pattern, such as a space, so the plans of this session are looked for whole.
+  const whole = touched
+    .flatMap(({ path }) => [path, path.replace(`${root}/`, '')])
+    .map(quoted)
+    .sort((a, b) => b.length - a.length)
+  const plans = new RegExp([...whole, PLAN_FILES.source].join('|'), 'gi')
+  const named = [...new Set((prompt.match(plans) ?? []).map((path) => path.replaceAll('\\', '/')))]
   if (named.length > 1)
     return {
       deny:
@@ -247,7 +275,6 @@ async function planToReview($: EngineInterface, prompt: string): Promise<{ path:
         `or touch the plan file in this session first.`,
     }
   }
-  const root = await $.session.root()
   const isAbsolute = (path: string) => /^([\\/]|[a-z]:[\\/])/i.test(path)
   const absolute = (path: string) => (isAbsolute(path) ? path : `${root}/${path}`)
   const land = (path: string) => $.fs.stat(absolute(path), { resolve: true }).catch(() => undefined)
@@ -294,35 +321,55 @@ async function isServed($: EngineInterface, model: string): Promise<boolean> {
 
 /** Not every account has Fable, and a name that the person wrote may be no model, so both are asked for first. */
 export const isUnsure = (model: string, chosen: string | undefined): boolean =>
-  FABLE.test(model) || (model === chosen && !Object.hasOwn(ALIASES, model))
+  FABLE.test(model) || (model === chosen && model !== 'inherit' && !Object.hasOwn(ALIASES, model))
 
-/** The first model of an agent that this account may use. */
-export async function modelFor($: EngineInterface, name: string, config: Config): Promise<string | undefined> {
+/** The first model of an agent that this account may use. The conversation starts it, unless `parent` is given. */
+export async function modelFor(
+  $: EngineInterface,
+  name: string,
+  config: Config,
+  parent?: string,
+): Promise<string | undefined> {
   const { model: chosen } = settingsOf(config, name)
-  for (const [model] of rungsOf(name, config))
+  for (const [model] of rungsOf(name, config, parent ?? (await $.session.model())))
     if (!isUnsure(model, chosen) || (await isServed($, model))) return model
   return undefined
 }
 
-const SKILL_REQUEST = /First invoke the Skill tool with ([^.\n]+)\.\s*/
+/** The model for a question that the plugin asks itself. `inherit` is a word for agents, the API does not know it. */
+export async function answerModel($: EngineInterface, config: Config): Promise<string | undefined> {
+  const model = await modelFor($, 'quick', config)
+  return model === 'inherit' ? $.session.model() : model
+}
+
+/** It goes on in the next line only where that names one more skill. */
+const SKILL_REQUEST =
+  /First invoke the Skill tool with ((?:[^.\n]|\n(?=[ \t]*(?:(?:and|then|with) )*(?:`|oh-my-claude:)))+)\.?\s*/
 
 /**
  * Puts the skills that a prompt names in front of it, as omo does. This is for agents without the Skill tool, which
- * would bring the list of all skills into each of them. One that is not found leaves the prompt as it is.
+ * would bring the list of all skills into each of them. The request goes when it opens the prompt and asks for nothing
+ * but skills that were found. Otherwise it stays, because it is part of the task.
  */
 async function pasteSkills($: EngineInterface, prompt: string, config: Config): Promise<string> {
   const [request = '', list = ''] = SKILL_REQUEST.exec(prompt) ?? []
   const blocks: string[] = []
+  let rest = list
   // The plugin's own names also count without backticks.
-  for (const [, prefix, name = ''] of list.matchAll(/(?:`|\b(?=oh-my-claude:))(oh-my-claude:)?([\w:-]+)/g)) {
+  for (const [named, prefix, name = ''] of list.matchAll(/(?:`|\b(?=oh-my-claude:))(oh-my-claude:)?([\w:-]+)/g)) {
     const folders = prefix ? [] : [`${await $.session.root()}/.claude/skills`, `${await claudeFolder($)}/skills`]
     if (!config.disabled_skills.includes(name)) folders.push(`${$.plugin.root}/skills`)
     let text: string | undefined
     for (const folder of folders) text ??= await skillText($, `${folder}/${name}`).catch(() => undefined)
-    if (text === undefined) return prompt
+    if (text === undefined) continue
     blocks.push(`<skill name="${name}">\n${text}\n</skill>\n\n`)
+    rest = rest.replace(named, '')
   }
-  return blocks.length === 0 ? prompt : blocks.join('') + prompt.replace(request, '')
+  const asksMore = /[\p{L}\p{N}]/u.test(rest.replace(/\b(?:and|then|with)\b/g, ''))
+  // A dot with no space behind it begins a path, as in `.github`.
+  const isSentence = prompt.startsWith(request) && /\s$/.test(request)
+  if (blocks.length === 0 || asksMore || !isSentence) return blocks.join('') + prompt
+  return blocks.join('') + prompt.slice(request.length)
 }
 
 export async function delegationSpawn(
@@ -357,9 +404,9 @@ export async function delegationSpawn(
     prompt = `Review the work plan at ${plan.path} for contradictions and blocking issues.`
   } else if (READ_ONLY.has(e.subagentType)) prompt = await pasteSkills($, prompt, config)
   if (e.model !== undefined) return { ...e, prompt }
-  const model = await modelFor($, name, config)
+  const model = await modelFor($, name, config, e.parentModel)
   if (model !== undefined) return { ...e, prompt, model }
-  const attempted = rungsOf(name, config).map(([model]) => model)
+  const attempted = rungsOf(name, config, e.parentModel).map(([model]) => model)
   return { deny: `No available model for ${kind} "${name}" (attempted ${attempted.join(', ') || 'none'}).` }
 }
 

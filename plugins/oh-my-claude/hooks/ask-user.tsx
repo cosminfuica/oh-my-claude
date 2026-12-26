@@ -18,9 +18,10 @@ import type {
 } from 'claude-code'
 import type { OpenQuestion } from '../types'
 import { type Config, loadConfig } from './config'
+import { wakeGoal } from './goal'
 import { printable } from './panel-rows'
-import { errorText, isHuman } from './shared'
-import { noteAsk, noteQuestions, sendAnswer } from './turns'
+import { errorText, isBackIn, isHuman } from './shared'
+import { noteAsk, noteQuestion, noteQuestions, type QuestionEnd, sendAnswer } from './turns'
 
 const HEADER_LENGTH = 12
 const MINUTE = 60_000
@@ -159,9 +160,12 @@ export const isGate = (questions: Questions): boolean =>
 
 const frame = (id: string): string => `[Answer to question ${id}]`
 
-/** Words that still stand in the field are the answer to the question asked now. */
-const given = ({ answers, at, typed }: OpenQuestion): string[][] =>
-  typed.trim() === '' ? answers : answers.with(at, [typed.trim()])
+/** What stands in the field answers the question asked now, beside its ticks where it takes several choices. */
+const given = ({ questions, answers, at, typed }: OpenQuestion): string[][] => {
+  const own = typed.trim()
+  if (own === '') return answers
+  return answers.with(at, [...(questions[at]?.multiSelect ? (answers[at] ?? []) : []), own])
+}
 
 /**
  * What the model reads once a question is over.
@@ -212,10 +216,11 @@ let replyable: string | undefined
 /** The question that was on screen when the person began to type: what they send answers that one. */
 let replyTo: string | undefined
 const repliesInFlight = new Map<string, string>()
+/** The last reply that Claude has read, and its question. */
+let lastReply: { id: string; text: string } | undefined
 /** The field that is drawn. It loses what is typed when its value changes, so it keeps the one it began with. */
 let field: { readonly key: string; readonly value: string } | undefined
-/** The questions of this turn, and whether one ran out of time in it: then there is nobody to ask again. */
-let asked: string[] = []
+/** A question ran out of time in this turn: then there is nobody to ask again. */
 let isLate = false
 
 const shownOf = (open: readonly OpenQuestion[]): OpenQuestion | undefined =>
@@ -248,33 +253,60 @@ async function change(
     },
     { lasts: 'transcript' },
   )
+  // A rewind or /resume can bring it back later. It then gets its full time again.
+  if (over.length > 0) running.delete(id)
   await wait($)
   return over[0]
 }
 
 /**
- * Leaves question number `at` of a call for the one at `to`, with `answer` or what the person gave it so far. Past the
- * last question, all answers go to the model.
+ * Leaves question number `at` of a call for the one at `to`. `answer` is a list of choices or the person's own words,
+ * else what they gave so far counts. Past the last question, all answers go to the model.
  */
-async function go($: EngineInterface, id: string, at: number, to: number, answer?: string[]): Promise<void> {
+async function go($: EngineInterface, id: string, at: number, to: number, answer?: string[] | string): Promise<void> {
   const step = (one: OpenQuestion) => {
     // A second press of a key must not answer the next question.
     if (one.at !== at) return one
-    const answers = given(one)
-    return { ...one, answers: answer === undefined ? answers : answers.with(at, answer), at: to, typed: '' }
+    // Where one choice counts it takes the place of what stands in the field.
+    const kept = one.questions[at]?.multiSelect ? one.typed : ''
+    const answers = Array.isArray(answer)
+      ? given({ ...one, answers: one.answers.with(at, answer), typed: kept })
+      : given({ ...one, typed: answer ?? one.typed })
+    const isChoice = (text: string) => one.questions[to]?.options.some(({ label }) => label === text)
+    const typed = answers[to]?.find((text) => !isChoice(text)) ?? ''
+    return { ...one, answers: answers.map((texts, i) => (i === to ? texts.filter(isChoice) : texts)), at: to, typed }
   }
   const over = await change($, id, step, (one) => one.at === one.questions.length)
-  if (over !== undefined) finish($, answerText(over, 'answered', 0), true)
+  if (over !== undefined) finish($, answerText(over, 'answered', 0), 'answered')
 }
 
 async function skip($: EngineInterface, id: string): Promise<void> {
   const over = await change($, id, (one) => one, () => true)
-  if (over !== undefined) finish($, answerText(over, 'skipped', 0), true)
+  if (over === undefined) return
+  // What is ticked in a question that decides about an action is no answer until it is sent.
+  const hasAnswers = !over.required && given(over).some((texts) => texts.length > 0)
+  finish($, answerText(over, 'skipped', 0), hasAnswers ? 'answered' : 'skipped')
 }
 
 /** Not awaited by its callers: it settles only once the model gets the answer. */
-function finish($: EngineInterface, text: string, isTheirs: boolean): void {
-  sendAnswer($, text, isTheirs).catch((error) => $.ui.log(`answer not sent: ${errorText(error)}\n${text}`))
+function finish($: EngineInterface, text: string, end: QuestionEnd): void {
+  sendAnswer($, text, end).catch((error) => $.ui.log(`answer not sent: ${errorText(error)}\n${text}`))
+  if (end === 'answered') wakeGoal($).catch((error) => $.ui.log(`goal: ${errorText(error)}`, { to: 'debug' }))
+}
+
+/** Gives a question its full time again. */
+export const askedAnew = (one: OpenQuestion, now: number): OpenQuestion => ({
+  ...one,
+  askedAt: now,
+  deadline: now + one.idleMs,
+})
+
+/** Lets the open questions run with their full time, because one of them stood still. */
+async function renew($: EngineInterface): Promise<void> {
+  const now = await $.clock.now()
+  await update($, QUESTIONS, (open = []) => open.map((one) => askedAnew(one, now)), { lasts: 'transcript' })
+  for (const { id } of await openQuestions($)) running.add(id)
+  await wait($)
 }
 
 /** Waits for the next change of the countdown: it shows minutes, and seconds for the last five of them. */
@@ -297,7 +329,7 @@ async function tick($: EngineInterface): Promise<void> {
     const over = await change($, id, (one) => one, (one) => one.deadline <= now)
     if (over === undefined || !isAskOn((await loadConfig($)).config)) continue
     isLate = true
-    finish($, answerText(over, 'late', now), false)
+    finish($, answerText(over, 'late', now), 'late')
   }
   $.ui.invalidate('ui.render')
   await wait($)
@@ -335,7 +367,7 @@ export async function askTool(
   const one: OpenQuestion = { id, questions, required, answers, at: 0, typed: '', askedAt, idleMs, deadline }
   await update($, QUESTIONS, (open = []) => [...open, one], { lasts: 'transcript' })
   running.add(id)
-  asked.push(id)
+  noteQuestion(id)
   await wait($)
   const [first] = questions
   if (config.askUser.bell)
@@ -355,12 +387,17 @@ export async function askChange($: EngineInterface, { origin, text }: PromptChan
   if (origin.kind === 'history') replyTo = undefined
   else if (repliesInFlight.size > 0) await askBack($, text)
   else if (/^\[Pasted text #[^\]]*\]$/.test(text)) replyTo = replyable
+  else if (lastReply !== undefined && isBackIn(text, lastReply.text)) {
+    // Esc before the first word of Claude's answer. Claude Code puts the question back together with the message.
+    replyTo = lastReply.id
+    await renew($)
+  }
 }
 
 /** A message comes back to the person. The question it answers is open again, and the same words still answer it. */
 export async function askBack($: EngineInterface, text: string): Promise<void> {
   for (const [id, reply] of repliesInFlight) {
-    const isBack = text.includes(reply)
+    const isBack = isBackIn(text, reply)
     if (isBack) replyTo = id
     // The box shows a long paste as a placeholder, so nobody can tell which message holds it.
     if (isBack || text.includes('[Pasted text #')) repliesInFlight.delete(id)
@@ -384,15 +421,8 @@ export async function askPrompt($: EngineInterface, e: PromptSubmitInput): Promi
     if (timer !== undefined) await wait($)
     return []
   }
-  const now = await $.clock.now()
-  const isStill = ({ id, deadline }: OpenQuestion) => !running.has(id) || deadline <= now
-  if (open.some(isStill)) {
-    const renewed = (one: OpenQuestion) =>
-      isStill(one) ? { ...one, askedAt: now, deadline: now + one.idleMs } : one
-    await update($, QUESTIONS, (open = []) => open.map(renewed), { lasts: 'transcript' })
-    for (const { id } of open) running.add(id)
-    await wait($)
-  }
+  // Without a timer nobody looks at the clock of one that /resume has brought back.
+  if (timer === undefined || open.some(({ id }) => !running.has(id))) await renew($)
   const one = open.find(({ id }) => id === to)
   if (e.origin.kind !== 'composer' || e.command !== undefined || e.wait || one === undefined) return []
   repliesInFlight.set(one.id, e.text)
@@ -405,19 +435,20 @@ export async function askRead($: EngineInterface, { text }: PromptAttachmentInpu
   for (const { id } of (await $.state.get(QUESTIONS)).value ?? []) {
     if (!text.includes(frame(id))) continue
     await change($, id, (one) => one, () => true)
+    lastReply = { id, text: repliesInFlight.get(id) ?? '' }
     repliesInFlight.delete(id)
   }
 }
 
 /** Who stops the turn that asked wants no answer to it either. */
-export async function askTurnEnd($: EngineInterface, e: TurnCompleteInput): Promise<void> {
+export async function askStopped($: EngineInterface, ids: readonly string[]): Promise<void> {
+  for (const id of ids) await change($, id, (one) => one, () => true)
+}
+
+export async function askTurnEnd($: EngineInterface, e: TurnCompleteInput, dropped: readonly string[]): Promise<void> {
   if (e.agentId !== undefined) return
-  const ids = asked
-  asked = []
   isLate = false
-  if (e.reason !== 'aborted' || ids.length === 0) return
-  await update($, QUESTIONS, (open = []) => open.filter(({ id }) => !ids.includes(id)), { lasts: 'transcript' })
-  await wait($)
+  await askStopped($, dropped)
 }
 
 /** The time that is left, as omo shows it: minutes above five of them. */
@@ -457,7 +488,7 @@ export async function answerCommand($: EngineInterface, e: CommandRunInput): Pro
   const numbers = /^\d+(?:[\s,]+\d+)*$/.test(args) ? [...new Set(args.split(/[\s,]+/).map(Number))] : []
   const picks = numbers.flatMap((number) => options[number - 1]?.label ?? [])
   const isPick = picks.length > 0 && picks.length === numbers.length && (multiSelect || picks.length === 1)
-  await go($, one.id, one.at, one.at + 1, isPick ? picks : [args])
+  await go($, one.id, one.at, one.at + 1, isPick ? picks : args)
   return {}
 }
 
@@ -487,10 +518,7 @@ export async function renderQuestion(
   const { header, question, options, multiSelect } = current
   const picked = one.answers[at] ?? []
   const key = `own-${one.id}-${at}`
-  if (field?.key !== key) {
-    const own = given(one)[at]?.find((text) => !options.some(({ label }) => label === text))
-    field = { key, value: own ?? '' }
-  }
+  if (field?.key !== key) field = { key, value: one.typed }
   const isOneOfMany = one.questions.length > 1
   const unanswered = given(one).filter((texts, i) => i === at || texts.length === 0).length
   const left = one.questions.length - at - 1
@@ -498,7 +526,7 @@ export async function renderQuestion(
     if (!multiSelect) return go($, one.id, at, at + 1, [label])
     const toggle = (was: OpenQuestion) => {
       const ticked = options.filter((option) => (option.label === label) !== was.answers[at]?.includes(option.label))
-      return { ...was, answers: was.answers.with(at, ticked.map((option) => option.label)), typed: '' }
+      return { ...was, answers: was.answers.with(at, ticked.map((option) => option.label)) }
     }
     return change($, one.id, toggle, () => false)
   }
@@ -540,11 +568,11 @@ export async function renderQuestion(
         key={key}
         value={field.value}
         label="own answer"
-        placeholder={isTerminal ? 'ctrl+x tab, then type here' : 'type here'}
+        placeholder={isTerminal ? `ctrl+x tab, then ${options.length > 0 ? 'tab to this field' : 'type here'}` : 'type here'}
         submitLabel="answer"
         {...(options.length === 0 ? { autoFocus: true as const } : {})}
         onInput={(typed) => change($, one.id, (was) => (was.at === at ? { ...was, typed } : was), () => false)}
-        onSubmit={(text) => (text.trim() === '' ? undefined : go($, one.id, at, at + 1, [text.trim()]))}
+        onSubmit={(text) => (text.trim() === '' ? undefined : go($, one.id, at, at + 1, text))}
       />
       <Box gap={1} flexWrap="wrap">
         {at > 0 && <Button key="back" label="Back" hotkey="b" dimColor onPress={() => go($, one.id, at, at - 1)} />}

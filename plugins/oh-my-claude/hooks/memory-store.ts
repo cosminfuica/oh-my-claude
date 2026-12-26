@@ -7,6 +7,8 @@ export type Note = { path: string; description: string; body: string; hasFrontma
 
 export const INDEX = 'MEMORY.md'
 export const AGREEMENTS = 'agreements.md'
+/** How the plugin's own index line for them begins. */
+export const AGREEMENTS_LINE = `- [Agreements](${AGREEMENTS}) — standing agreements with your person`
 
 /** True for every spelling of the agreements file that a disk which ignores case takes for it, `ſ` for `s` included. */
 export const isAgreements = (path: string): boolean => path.toUpperCase().toLowerCase() === AGREEMENTS
@@ -131,11 +133,16 @@ export async function readNotes($: EngineInterface, folder: string, below = ''):
 
 export const pointsTo = (text: string, file: string): boolean => text.includes(`](${file})`)
 
-/** Puts one line for `file` into the index, in place of the line that names it now. */
+/** A list line of the index with this file as its only link. An agreement may hold more of them. */
+const isEntryOf = (line: string, file: string): boolean =>
+  (file === AGREEMENTS && line.startsWith(AGREEMENTS_LINE)) ||
+  (pointsTo(line, file) && /^[-*] \[[^\]]*\]\([^)]*\)(?!.*\]\()/.test(line))
+
+/** Puts one line for `file` into the index, in place of its entry. What else names the file is the person's own text. */
 export async function pointTo($: EngineInterface, folder: string, file: string, line: string): Promise<void> {
   const before = (await textIfThere($, `${folder}/${INDEX}`)) ?? ''
   const lines = before.split('\n')
-  const at = lines.findIndex((one) => pointsTo(one, file))
+  const at = lines.findIndex((one) => isEntryOf(one, file))
   const after =
     at >= 0
       ? lines.map((one, i) => (i === at ? line : one)).join('\n')

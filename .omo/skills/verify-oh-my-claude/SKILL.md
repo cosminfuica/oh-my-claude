@@ -25,6 +25,7 @@ Put the first line at the top of every shell call, because a new shell does not 
 | Option | Effect |
 | --- | --- |
 | `--plan` | The project has an active work plan `lab` of this session, with two open tasks. |
+| `--host` | Starts Claude Code as a host on the Agent SDK does, such as T3 Code. There is no prompt box, `lab type` sends a message, and the screen shows lines of JSON. |
 | `--allow '<rule>'` | Adds a permission rule, such as `'Bash(sleep:*)'`. Repeat it for more. Without a rule Claude Code asks, as it does for a user. |
 | `-- <arguments>` | Hands the rest to `claude`. |
 
@@ -62,7 +63,7 @@ Each request of the main conversation takes the next answer from the queue, and 
 ]
 ```
 
-`"hold": true` keeps a turn running for as long as you need, so you can act in the middle of it without a sleep.
+`"hold": true` keeps a turn running for as long as you need, so you can act in the middle of it without a sleep. `"tokens": 195000` says that the request had so many tokens. Then Claude Code compacts the conversation before the next request, but not one that is very short, so queue a `call` before that answer. The summary takes an answer from the queue too, such as `{ "say": "<summary>What was done.</summary>" }`. For all this start the lab with `-- --settings '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"100000"}}'`.
 
 The recipes for each feature are in [features/README.md](features/README.md). Read the feature's file before you drive it.
 

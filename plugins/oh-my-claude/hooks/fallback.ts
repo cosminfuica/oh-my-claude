@@ -7,11 +7,15 @@ const FALLBACK = { plugin: 'oh-my-claude', key: 'fallback' } as const
 const isFable = (model: string): boolean => /\bfable\b/i.test(model)
 
 export async function fallbackSwitched($: EngineInterface, e: Args<'classic.PostModelSwitch'>): Promise<void> {
+  const { value: active } = await $.state.get(FALLBACK)
   const isChosen = e.source === 'command' || e.source === 'picker' || e.source === 'sdk'
   if (isChosen || isFable(e.to_model)) {
-    if ((await $.state.get(FALLBACK)).value) await $.state.set(FALLBACK, null, { lasts: 'transcript' })
-  } else if (e.source === 'auto' && isFable(e.from_model))
-    await $.state.set(FALLBACK, { from: e.from_model, to: e.to_model, isTold: false }, { lasts: 'transcript' })
+    if (active) await $.state.set(FALLBACK, null, { lasts: 'transcript' })
+  } else if (e.source === 'auto') {
+    // It may switch once more, from Opus 5 to Opus 4.8 for example.
+    const next = isFable(e.from_model) ? { from: e.from_model, isTold: false } : active
+    if (next) await $.state.set(FALLBACK, { ...next, to: e.to_model }, { lasts: 'transcript' })
+  }
 }
 
 // The cause is not reported, so the texts name the usual one and claim no refusal.
@@ -35,6 +39,11 @@ export async function fallbackPrompt(
 ): Promise<string[]> {
   const { value: active } = await $.state.get(FALLBACK)
   if (!active || (active.isTold && !isHuman(e.origin))) return []
+  // `claude --continue --model sonnet` reports no switch.
+  if ((await $.session.model()) !== active.to) {
+    await $.state.set(FALLBACK, null, { lasts: 'transcript' })
+    return []
+  }
   if (agents.architect?.disable || categories.architect?.disable) return []
   if (active.isTold) return [reminder(active.from)]
   await $.state.set(FALLBACK, { ...active, isTold: true }, { lasts: 'transcript' })

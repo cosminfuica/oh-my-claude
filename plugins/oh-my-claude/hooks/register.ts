@@ -8,9 +8,11 @@ import {
   ASK_TOOLS,
   askBack,
   askChange,
+  askedAnew,
   askEdit,
   askPrompt,
   askRead,
+  askStopped,
   askTool,
   askTurnEnd,
   isAskOn,
@@ -25,6 +27,7 @@ import {
   continuationPrompt,
   continuationStart,
   continuationTurnEnd,
+  switchOff,
 } from './continuation'
 import { replyContract } from './contract'
 import {
@@ -45,6 +48,7 @@ import { gitSkillText } from './git'
 import { githubAfterTool } from './github'
 import {
   GOAL_COMMANDS,
+  goalBack,
   goalCommand,
   goalCompacted,
   goalPrompt,
@@ -52,10 +56,12 @@ import {
   goalResuming,
   goalSpent,
   goalStarted,
+  goalStopped,
   goalTool,
   goalTurnEnd,
   goalWakeCommand,
   noteFailure,
+  wakeGoal,
 } from './goal'
 import { GOAL_TOOLS } from './goal-text'
 import { disabledCommand, disabledSkill, guardsBeforeTool, releaseShells, withoutDisabledSkills } from './guards'
@@ -131,14 +137,22 @@ import {
 } from './todo'
 import { timeStep, tpsTurnEnd } from './tps'
 import {
+  answerRefused,
   callOff,
   dropTurn,
-  isCalledOff,
+  endWait,
+  isBusy,
   isPlanMode,
   isStopped,
+  isWaiting,
   noteAnswer,
   noteAsk,
   noteBackgroundWork,
+  noteBoxText,
+  noteDelivery,
+  noteRefusal,
+  noteStep,
+  noteStop,
   noteTurnEnd,
   noteTurnStart,
   ownTurn,
@@ -231,10 +245,20 @@ export const register: Register = (on) => {
     return attached
   })
 
-  // /clear and /resume name no messages to keep. A branch does, and goes on with the same work.
+  // /clear, /resume and a plan that clears the context name no messages to keep. What the person stopped lies in the
+  // conversation that they leave. A branch names some, and goes on with the same work. A rewind stays in the conversation
+  // and names that too.
   on('session.load', async ($, e, next) => {
-    if (!e.messages?.length) dropTurn()
-    return next(e)
+    const isRewind = e.id !== undefined && e.messages !== undefined
+    if (!e.messages?.length) {
+      dropTurn()
+      if (!isRewind) endWait()
+    }
+    const isOff = await isStopped($)
+    const loaded = await next(e)
+    // At the first message nothing was kept yet, and there Claude Code drops a stop without a `state.set`.
+    if (isRewind && isOff) await switchOff($)
+    return loaded
   })
 
   on('classic.SessionStart', { source: ['resume', 'fork', 'clear'] }, async ($, e, next) => {
@@ -251,24 +275,25 @@ export const register: Register = (on) => {
     return { sections: [...composed.sections, { id: 'oh-my-claude:reply-contract', text, scope: 'session' }] }
   })
 
-  on('prompt.submit', async ($, e, next) => {
+  on('prompt.submit', async ($, submitted, next) => {
     loading = undefined
     const loaded = await settings($)
     const { config } = loaded
     reportProblems($, loaded)
     if (config.disabled_components.includes('kill-guard')) await releaseShells($)
-    const drop = await part($, loaded, 'skills', async () => disabledCommand(e, config))
+    const drop = await part($, loaded, 'skills', async () => disabledCommand(submitted, config))
     if (drop !== undefined) return { drop }
-    const own = ownTurn($, e)
+    const own = ownTurn($, submitted)
     if (own !== undefined && 'drop' in own) {
       promptRefused()
       return own
     }
+    const e = own === undefined ? submitted : { ...submitted, text: own.text }
     diagnosticsPrompt(e)
     loopGuardPrompt(e)
     const context = [
       ...(e.context ?? []),
-      ...(own === undefined ? [] : [own.hidden]),
+      ...(own?.hidden === undefined ? [] : [own.hidden]),
       ...((await part($, loaded, 'manual-continue', () => resumePrompt($, e))) ?? []),
       ...((await part($, loaded, 'rules', () => rulesPrompt($, e))) ?? []),
       ...((await part($, loaded, 'delegation', () => delegationPrompt($, e))) ?? []),
@@ -289,9 +314,24 @@ export const register: Register = (on) => {
     const sent = await next(context.length > 0 ? { ...e, context } : e)
     if (sent.drop !== undefined) {
       promptRefused()
+      await answerRefused($, e.text, sent.drop)
       await part($, loaded, 'ask-user', () => askBack($, e.text))
     }
     return sent
+  })
+
+  // As it takes a message back, and on a rewind, Claude Code puts back what the plugin kept. A stop since then stays.
+  on('state.set', { plugin: 'oh-my-claude', key: 'continuation' }, ($, e, next) =>
+    next(next.origin.plugin === 'engine' && e.previous?.stopped ? { ...e, value: e.previous } : e),
+  )
+  on('state.set', { plugin: 'oh-my-claude', key: 'goal' }, ($, e, next) =>
+    next(next.origin.plugin === 'engine' ? { ...e, value: goalBack(e.value, e.previous) } : e),
+  )
+  // A question comes back with the time of then, which can be over by now.
+  on('state.set', { plugin: 'oh-my-claude', key: 'questions' }, async ($, e, next) => {
+    if (next.origin.plugin !== 'engine') return next(e)
+    const now = await $.clock.now()
+    return next({ ...e, value: e.value.map((one) => askedAnew(one, now)) })
   })
 
   on('prompt.edit', { text: '' }, ($, e, next) => {
@@ -300,6 +340,7 @@ export const register: Register = (on) => {
   })
 
   on('prompt.change', async ($, e, next) => {
+    if (e.origin.kind === 'engine') noteBoxText(e.text)
     await part($, await settings($), 'ask-user', () => askChange($, e))
     return next(e)
   })
@@ -330,8 +371,10 @@ export const register: Register = (on) => {
     if (deny !== undefined) return withNote({ deny }, repeat?.note)
     await part($, loaded, 'side-panel', () => panelBeforeTool($, e))
     if (e.tool === 'AskUserQuestion' && e.agentId === undefined) noteAsk()
+    // The signal tells at once that the call is stopped. Its answer can come after the next request, or never.
+    next.signal.addEventListener('abort', () => noteRefusal(e))
     const ran = await awaitCall(e, next(e))
-    noteAnswer(e, ran.text)
+    if (!next.signal.aborted && noteAnswer(e, ran.text)) await part($, loaded, 'goal', () => wakeGoal($))
     const answer = (await part($, loaded, 'output-secrets', async () => redactAnswer(e, ran, config))) ?? ran
     if (answer.deny !== undefined) return withNote(answer, repeat?.note)
     if (await noteStarted($, e, answer)) await part($, loaded, 'background-age', () => planReports($))
@@ -388,7 +431,9 @@ export const register: Register = (on) => {
   for (const name of Object.keys(RUNGS))
     on('agent.offer', { agent: `oh-my-claude:${name}` }, async ($, e, next) => {
       const loaded = await settings($)
-      const isOffered = await part($, loaded, 'delegation', async () => isUsable(name, loaded.config))
+      const isOffered = await part($, loaded, 'delegation', async () =>
+        isUsable(name, loaded.config, await $.session.model()),
+      )
       return isOffered === false ? { isOffered } : next(e)
     })
 
@@ -422,13 +467,19 @@ export const register: Register = (on) => {
   })
 
   on('turn.step', async function* ($, e, next) {
+    // Esc has ended the turn already. What Claude Code still raises for it asks nothing.
+    if (next.signal.aborted) return yield* next(e)
     const { turnId, index } = e
     const cut = { turnId, index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as const
     if (e.agentId === undefined) {
+      noteStep(turnId)
+      const wasWaiting = isWaiting()
       if (index === 0 && (await callOff($, turnId))) {
         yield { kind: 'stop', stopReason: 'end_turn', usage: null }
         return cut
       }
+      // A `!` command of the person has ended the wait, as a message does.
+      if (wasWaiting && !isWaiting()) await part($, await settings($), 'goal', () => wakeGoal($))
       noteRequest()
       takeTyped(turnId)
       takeGoalHint()
@@ -466,6 +517,11 @@ export const register: Register = (on) => {
     return next(message === undefined ? e : { ...e, message })
   })
 
+  on('session.append', { door: 'delivery' }, ($, e, next) => {
+    noteDelivery(e)
+    return next(e)
+  })
+
   on('classic.SubagentStop', async ($, e, next) => {
     const answer = await next(e)
     if (answer.block !== undefined || answer.preventContinuation) return answer
@@ -473,9 +529,17 @@ export const register: Register = (on) => {
     return block === undefined ? answer : { ...answer, block }
   })
 
+  on('session.stop', async ($, e, next) => {
+    const questions = noteStop()
+    const loaded = await settings($)
+    await part($, loaded, 'goal', () => goalStopped($))
+    await part($, loaded, 'ask-user', () => askStopped($, questions))
+    return next(e)
+  })
+
   on('turn.complete', async ($, ended, next) => {
     const before = timesInterrupted()
-    const { end: e, asked } = noteTurnEnd(ended)
+    const { end: e, asked, dropped, wasOver } = noteTurnEnd(ended)
     const done = await next(ended)
     const loaded = await settings($)
     const { config } = loaded
@@ -485,32 +549,42 @@ export const register: Register = (on) => {
     await part($, loaded, 'onboarding', () => onboardingTurnEnd($, e))
     await part($, loaded, 'side-panel', () => panelTurnEnd($, e, config))
     await part($, loaded, 'handoff', () => handoffTurnEnd($, e, config))
-    await part($, loaded, 'ask-user', () => askTurnEnd($, ended))
+    await part($, loaded, 'ask-user', () => askTurnEnd($, e, dropped))
     await part($, loaded, 'tps', () => tpsTurnEnd($, e))
-    // Nothing follows from a turn that never asked the model. The goal goes on after the person's own turn.
-    if (isCalledOff(e.turnId)) return done
+    // Claude Code may tell of the end only once the next turn asks. The end of that one decides what follows.
+    if (e.agentId === undefined && isBusy()) {
+      if (isWaiting()) await part($, loaded, 'goal', () => goalStopped($))
+      return done
+    }
     // One continuation at most: a plan or loop outranks a goal, and a goal outranks open todos. Any of them
     // brings the language server's findings along, so those are asked for only when none goes on. A reminder for a
     // reply that only repeated itself comes before them all, and nothing follows where it did not help.
     const reminder = await part($, loaded, 'stream-rules', () => streamRulesTurnEnd($, e))
-    if (reminder === 'stop') return done
+    if (reminder === 'stop') {
+      await part($, loaded, 'goal', () => goalStopped($))
+      return done
+    }
     const turn =
       (await part($, loaded, 'loop-guard', async () => loopGuardTurnEnd(ended))) ??
       reminder ??
-      (await part($, loaded, 'continuation', () => continuationTurnEnd($, e))) ??
-      (await part($, loaded, 'goal', () => goalTurnEnd($, e))) ??
+      (await part($, loaded, 'continuation', () => continuationTurnEnd($, e, before))) ??
+      (await part($, loaded, 'goal', () => goalTurnEnd($, e, wasOver))) ??
       (asked ? undefined : await part($, loaded, 'todo', () => todoTurnEnd($, e, config))) ??
       (await part($, loaded, 'lsp', () => diagnosticsTurnEnd($, e)))
-    // The person may write or stop it while the language server is asked. Not awaited: it settles only once the next
-    // turn has started.
-    if (turn !== undefined && !(await isStopped($)) && timesInterrupted() === before) void startTurn($, turn)
+    // The person may write or stop it while the language server is asked.
+    if (turn === undefined || (await isStopped($)) || timesInterrupted() !== before) return done
+    // Not awaited: it settles only once the next turn has started.
+    void startTurn($, turn, () => part($, loaded, 'goal', () => goalStopped($)))
+    // Claude Code skips the plugin's own hook on a prompt, and with it what only the model reads, when it hears of the
+    // prompt after this hook is over. An answer to one more call says that it has heard of it.
+    await $.session.info()
     return done
   })
 
   on('classic.SessionStart', async ($, e, next) => {
-    goalResuming()
+    goalResuming(e)
     const answer = await next(e)
-    await part($, await settings($), 'goal', async () => goalResumed($, e))
+    await part($, await settings($), 'goal', async () => goalResumed($))
     return answer
   })
 
@@ -530,10 +604,11 @@ export const register: Register = (on) => {
 
   on('session.compact', async ($, e, next) => {
     const compacted = await next(e)
-    if (e.agentId !== undefined || e.trigger === 'precompute' || compacted.skip !== undefined) return compacted
+    if (e.trigger === 'precompute' || compacted.skip !== undefined) return compacted
     const loaded = await settings($)
+    await part($, loaded, 'rules', () => rulesCompacted($, e.agentId))
+    if (e.agentId !== undefined) return compacted
     serversCompacted()
-    await part($, loaded, 'rules', () => rulesCompacted($))
     await part($, loaded, 'files', () => filesCompacted($, e.messages))
     await part($, loaded, 'claim-receipt', () => receiptsCompacted($))
     await part($, loaded, 'memory', () => memoryCompacted($))

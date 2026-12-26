@@ -33,4 +33,5 @@ Preconditions:
 - The plan goes on once per state. A second turn that checks no box gets no third one.
 - `/stop-all` ends the running turn, so a held answer is gone and `lab release` then says that no answer was held.
 - An automatic turn that the user stopped, or wrote before, can still show its line in the chat. No answer follows it, and `lab requests` has no request for it.
+- The plan goes on in a host without a terminal too, such as T3 Code. Start one with `lab start --plan --host` and look at `lab requests` in place of the screen.
 - This recipe shows only the normal case. The skill `verify-automatic-turns` checks every order in which a stop, a message or a No can meet an automatic turn.

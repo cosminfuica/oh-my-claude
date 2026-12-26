@@ -2,7 +2,7 @@ import type { On, SessionAppendInput, TurnStepChunk } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { streamRulesRow, untilCollapse } from '../hooks/stream-rules'
-import { end, request, say, world } from './world'
+import { end, pressEsc, refusing, request, result, say, stopper, world, write } from './world'
 
 const GOOD = 'The parser is fine, the lexer has one open bug.\n\n'
 const STEP = 'I will check the build output again and see whether the parser tests have passed this time.\n\n'
@@ -150,11 +150,15 @@ describe('a reply that repeats itself', () => {
     expect(await end($, w)).toBe(undefined)
   })
 
-  test('starts no turn after an interruption, or when the person wrote', async ($, on) => {
+  test('starts no turn after an interruption, or when the person wrote', { plugins: [stopper] }, async ($, on) => {
     const w = session(on)
+    refusing(on)
     w.reply = text(STUCK)
     await request($)
     expect(await end($, w, '', { reason: 'aborted', isAborted: true })).toBe(undefined)
+    await request($)
+    await write($, w)
+    expect(await end($, w)).toBe(undefined)
     await say($, w, 'go on')
     await request($)
     await say($, w, 'stop that')
@@ -165,6 +169,31 @@ describe('a reply that repeats itself', () => {
       isTyped = true
     }
     expect(await end($, w)).toBe(undefined)
+  })
+
+  test('pauses the goal when the reminder did not help, until the person writes', async ($, on) => {
+    const w = session(on)
+    const goal = async () =>
+      JSON.parse(String((await $.tool.call({ tool: 'mcp__oh-my-claude__get_goal' })).result)).goal.status
+    await $.tool.call({ tool: 'mcp__oh-my-claude__create_goal', objective: 'x' })
+    w.reply = text(STUCK)
+    for (const status of ['active', 'paused']) {
+      await request($)
+      await end($, w)
+      expect(await goal()).toBe(status)
+    }
+    await say($, w, 'go on')
+    expect(await goal()).toBe('active')
+  })
+
+  test('of a report after Esc gets no turn, and the person who pressed Esc reads nothing about that', async ($, on) => {
+    const w = session(on)
+    await request($)
+    await pressEsc($)
+    w.reply = text(STUCK)
+    w.refused = 'Stream rule · collapse-repetition. Output interrupted; a corrective nudge was queued.'
+    expect(await result($, w)).toBe(undefined)
+    expect(w.logs).toEqual([])
   })
 
   test('passes when the component is off', async ($, on) => {

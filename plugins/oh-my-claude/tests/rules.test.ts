@@ -136,6 +136,18 @@ describe('rule files', () => {
     expect(contexts[2]).toContain('Copilot.')
   })
 
+  test('an agent whose conversation is compacted gets its rules again, and the main conversation does not', async ($, on) => {
+    const { contexts, keep } = world(on, { '/w/.cursor/rules/ts.mdc': `${TS}Types.`, '/w/a.ts': '' })
+    const read = async (more: object = {}) =>
+      keep((await $.tool.call({ tool: 'Read', file_path: '/w/a.ts', ...more })).context)
+    for (const more of [{}, { agentId: 'agent1' }]) await read(more)
+    const messages = [{ role: 'user' as const, text: 'hi', toolUses: [] }]
+    await $.session.compact({ trigger: 'auto', agentId: 'agent1', messages })
+    await $.prompt.submit(PROMPT)
+    for (const more of [{}, { agentId: 'agent1' }, { agentId: 'agent1' }]) await read(more)
+    expect(contexts.map((text) => text !== '')).toEqual([true, true, false, false, true, false])
+  })
+
   test('the nearest folder comes first, and a glob is also read from the folder that holds the rule', async ($, on) => {
     const { contexts, keep } = world(on, {
       '/w/.github/instructions/all.instructions.md': '---\napplyTo: "**"\n---\nFar.',

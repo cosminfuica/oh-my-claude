@@ -1,7 +1,7 @@
 import type { EngineInterface, TurnCompleteInput } from 'claude-code'
 import { type Config, configHome } from './config'
 import { MEMORY_AGENTS } from './agents'
-import { modelFor } from './delegation'
+import { modelFor, registerAgent } from './delegation'
 import {
   changedFiles,
   changedNotes,
@@ -13,6 +13,7 @@ import {
   inTurn,
   secretRefusal,
   trailers,
+  whenFree,
 } from './memory-history'
 import { redact } from './memory-secrets'
 import {
@@ -78,9 +79,25 @@ let active: Run | { startedAt: number } | undefined
 
 const ledgerKey = (folder: string): string => `memory_runs:${projectKey(folder)}`
 
+const ledgerOf = (held: unknown): RunLedger => ({ count: 0, failures: 0, covered: {}, ...(held as Partial<RunLedger>) })
+
 export async function runLedger($: EngineInterface, folder: string): Promise<RunLedger> {
-  const held = (await $.store.get(ledgerKey(folder))) as Partial<RunLedger> | undefined
-  return { count: 0, failures: 0, covered: {}, ...held }
+  return ledgerOf(await $.store.get(ledgerKey(folder)))
+}
+
+/** Each try reads the ledger again, because another session may have written it meanwhile. */
+async function changeLedger(
+  $: EngineInterface,
+  folder: string,
+  change: (now: RunLedger) => RunLedger,
+): Promise<RunLedger> {
+  return whenFree(async () => {
+    const { value, version } = await $.store.get(ledgerKey(folder), { isVersioned: true })
+    const next = change(ledgerOf(value))
+    const { isSet } = await $.store.set(ledgerKey(folder), next, { ifVersion: version })
+    if (!isSet) throw new Error('another session keeps changing the record of the memory runs')
+    return next
+  })
 }
 
 /** After three failures in a row nothing starts by itself, but one run every six hours tries again. */
@@ -114,8 +131,8 @@ export async function startRun(
       active = undefined
       return { problem: `${kind} found no unreflected content to process` }
     }
-    const id = `${kind}-run-${ledger.count + 1}`
-    await $.store.set(ledgerKey(folder), { ...ledger, count: ledger.count + 1 })
+    const { count } = await changeLedger($, folder, (now) => ({ ...now, count: now.count + 1 }))
+    const id = `${kind}-run-${count}`
     // The session is in the name, because another one may have a run with this number.
     dir = `${await configHome($)}/memory-runs/${projectKey(folder)}/${id}-${await $.session.id()}`
     const { target } = request
@@ -134,12 +151,13 @@ export async function startRun(
       if (request.from === undefined) run.covered[talk.id] = kept.at(-1)?.line ?? 0
     }
     await $.fs.write(`${dir}/transcript.md`, `backlog_remaining: ${left}\n\n${transcript}`)
+    // A launch takes only short names of models, and one from a timer passes none of the plugin's own hooks.
+    await registerAgent($, kind, [model])
     const spawned = await $.agent.spawn({
       subagentType: `oh-my-claude:${kind}`,
       description: kind === 'dream' ? 'Consolidate memory' : 'Reflect on this session',
       prompt: await taskText($, run, request),
       cwd: run.copy.files,
-      model,
     })
     if (spawned.deny !== undefined) throw new Error(spawned.deny)
     active = { ...run, ...(spawned.agentId === undefined ? {} : { agentId: spawned.agentId }) }
@@ -271,18 +289,15 @@ export async function finishRun($: EngineInterface, e: TurnCompleteInput): Promi
 
 async function settleRun($: EngineInterface, run: Run, failure: string | undefined): Promise<void> {
   await removeRun($, run.folder, run.dir)
-  const ledger = await runLedger($, run.folder)
   const now = await $.clock.now()
-  if (failure === undefined) {
+  const { failures } = await changeLedger($, run.folder, (ledger) => {
+    if (failure !== undefined) return { ...ledger, failures: ledger.failures + 1, failedAt: now, lastFailure: failure }
     const { lastFailure: _, ...rest } = ledger
     const covered = Object.entries({ ...ledger.covered, ...run.covered }).slice(-500)
     const dreamt = run.kind === 'dream' ? { lastDreamAt: now } : {}
-    const next = { ...rest, ...dreamt, failures: 0, lastSuccessAt: now, covered: Object.fromEntries(covered) }
-    await $.store.set(ledgerKey(run.folder), next)
-    return
-  }
-  const failures = ledger.failures + 1
-  await $.store.set(ledgerKey(run.folder), { ...ledger, failures, failedAt: now, lastFailure: failure })
+    return { ...rest, ...dreamt, failures: 0, lastSuccessAt: now, covered: Object.fromEntries(covered) }
+  })
+  if (failure === undefined) return
   $.ui.log(`memory: ${run.id} failed: ${failure}`, { to: 'debug' })
   if (failures === PARKED_AFTER)
     $.ui.log(

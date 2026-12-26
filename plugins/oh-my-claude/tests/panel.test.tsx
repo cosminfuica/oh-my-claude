@@ -434,6 +434,12 @@ describe('the pane', () => {
     expect(log.lines.filter((line) => line.includes('side-panel: unasked below 144 columns')).length).toBe(1)
   })
 
+  test('/side-panel says so in an app that shows none', async ($, on) => {
+    engine(on, '{}', 'no-surface: no surface is attached')
+    const { text } = await $.command.run({ command: 'side-panel', args: '', ...TYPED })
+    expect(text).toBe('This app cannot show the side panel.')
+  })
+
   test('sections can be switched off one by one', async ($, on) => {
     const sections = { files: false, context: false }
     const { clock, log } = engine(on, JSON.stringify({ side_panel: { enabled: true, sections } }))

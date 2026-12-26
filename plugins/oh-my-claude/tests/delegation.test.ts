@@ -26,11 +26,13 @@ type World = {
   skills?: string[]
   /** Models the API refuses, with its answer. */
   refused?: Record<string, { error: string; status: number }>
+  /** The model of the conversation. */
+  model?: string
 }
 
 function session(
   on: On,
-  { settings = {}, agents = [], realPaths = {}, texts = {}, skills = [], refused = {} }: World = {},
+  { settings = {}, agents = [], realPaths = {}, texts = {}, skills = [], refused = {}, model = 'claude-opus-5-6' }: World = {},
 ) {
   const launched: { subagentType: string; prompt: string; model?: string }[] = []
   const registered: object[] = []
@@ -45,6 +47,7 @@ function session(
   on('session.root', () => ({ value: ROOT }))
   on('session.cwd', () => ({ value: ROOT }))
   on('session.id', () => ({ value: 's-1' }))
+  on('session.model', () => ({ value: model }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('tool.call', (_$, e) => {
@@ -57,6 +60,7 @@ function session(
     return { model: e.model ?? 'its own', agentId: `agent-${launched.length}` }
   })
   on('agent.register', (_$, e) => {
+    if (e.name === 'refused') return { deny: 'another plugin does not want it' }
     registered.push(e)
     return { value: { agent: `oh-my-claude:${e.name}` } } as never
   })
@@ -456,6 +460,37 @@ describe('review contract', () => {
     })
 })
 
+test('a plan with spaces and brackets in its own name is found by its path in the project', async ($, on) => {
+  const { launched } = session(on)
+  await $.prompt.submit(said('ulw-plan'))
+  for (const plan of ['login [v2] (draft)', 'logout', 'logout']) await $.tool.call(read(`${PLANS}/${plan}.md`))
+  await $.agent.spawn(spawn('plan-reviewer', 'Review .oh-my-claude/plans/login [v2] (draft).md, please.'))
+  expect(launched[0]?.prompt).toStartWith(`Review the work plan at ${PLANS}/login [v2] (draft).md for`)
+})
+
+test('a plan of this session is found below a folder with a space in its name, and counts once', async ($, on) => {
+  const { launched } = session(on)
+  const plan = '/My Work/.oh-my-claude/plans/login.md'
+  const second = '/My Work/.oh-my-claude/plans/logout.md'
+  await $.prompt.submit(said('ulw-plan'))
+  // Claude reads them all in one message.
+  await Promise.all([plan, '.oh-my-claude/plans/login.md', second].map((path) => $.tool.call(read(path))))
+  for (const prompt of [`Review ${plan}.`, `Review "${plan}", please.`])
+    expect((await $.agent.spawn(spawn('plan-reviewer', prompt))).deny).toBeUndefined()
+  for (const { prompt } of launched) expect(prompt).toStartWith(`Review the work plan at ${plan} for`)
+  const other = '/other/.oh-my-claude/plans/login.md'
+  expect((await $.agent.spawn(spawn('plan-reviewer', `Review ${other}`))).deny).toContain(`cannot review ${other}`)
+  const isReviewed = async (path: string) => {
+    await $.agent.spawn(spawn('plan-reviewer', `Review ${path}`))
+    expect(launched.at(-1)?.prompt).toStartWith(`Review the work plan at ${path} for`)
+  }
+  await isReviewed(second)
+  for (const more of [`/private${plan}`, `${plan}.old.md`]) {
+    await $.tool.call(read(more))
+    await isReviewed(more)
+  }
+})
+
 describe('one-shot rule', () => {
   const agents = [
     { id: 'a1', type: 'oh-my-claude:plan-reviewer', name: 'critic' },
@@ -508,6 +543,32 @@ describe('models and settings', () => {
     expect(probed).toEqual([wrong, 'claude-opus-5-5'])
     expect(logged.filter((line) => line.includes(wrong))).toHaveLength(1)
   })
+
+  test('inherit is the model of the parent, so nobody asks whether it exists', async ($, on) => {
+    const { launched, probed, logged } = session(on, {
+      refused: { inherit: { error: 'model_not_found', status: 404 } },
+      settings: { categories: { quick: { model: 'inherit' } }, agents: { explore: { model: 'inherit' } } },
+    })
+    for (const name of ['quick', 'explore']) await $.agent.spawn(spawn(name))
+    expect(launched.map((one) => one.model)).toEqual(['inherit', 'inherit'])
+    expect([...probed, ...logged.filter((line) => line.includes('inherit'))]).toEqual([])
+  })
+
+  for (const [kept, parentModel] of [
+    ['claude-fable-*', 'claude-fable-5-1'],
+    ['opus', 'claude-opus-5-6'],
+    ['claude-opus-4-6', 'claude-opus-4-6[1m]'],
+    ['claude-opus-5-6', 'opus[1m]'],
+  ] as const)
+    test(`inherit brings back no model that is kept out: ${kept} is ${parentModel}`, async ($, on) => {
+      const { launched } = session(on, {
+        model: 'claude-sonnet-5-6',
+        settings: { exclude_models: [kept], categories: { quick: { model: 'inherit' } } },
+      })
+      await $.agent.spawn(spawn('quick', 'go', { parentModel }))
+      await $.agent.spawn(spawn('quick'))
+      expect(launched.map(({ model }) => model)).toEqual(['haiku', 'inherit'])
+    })
 
   test('a reviewer takes model and effort of its category, and its own setting comes first', async ($, on) => {
     const { launched, registered } = session(on, {
@@ -578,9 +639,9 @@ describe('models and settings', () => {
   })
 
   test('a name of the person\'s own under categories or agents adds an agent', async ($, on) => {
-    const { registered } = session(on, {
+    const { registered, logged } = session(on, {
       settings: {
-        categories: { release: { description: 'Releases.', model: 'opus', effort: 'high' }, off: { disable: true } },
+        categories: { refused: {}, release: { description: 'Releases.', model: 'opus', effort: 'high' }, off: { disable: true } },
         agents: { poet: { prompt: 'Rhyme.' }, dream: { prompt: 'No.' } },
       },
     })
@@ -589,6 +650,9 @@ describe('models and settings', () => {
       expect.objectContaining({ name: 'release', description: 'Releases.', prompt: 'The body.', model: 'opus', effort: 'high' }),
       expect.objectContaining({ name: 'poet', description: 'Tasks of the kind "poet".', prompt: 'Rhyme.', model: 'sonnet' }),
     ])
+    expect(logged.filter((line) => line.startsWith('The agent "refused" of your settings was not added: '))).toHaveLength(1)
+    // The agents of the memory runs are the plugin's own.
+    expect((await $.agent.spawn(spawn('dream'))).deny).toBeUndefined()
   })
 
   test("an agent of the person's own starts by the same rules", async ($, on) => {
@@ -641,10 +705,11 @@ describe('models and settings', () => {
   })
 
   test('an agent that is off or has no model left is not offered to the model', async ($, on) => {
-    session(on, { settings: { categories: { quick: { disable: true } }, exclude_models: ['haiku'] } })
+    const categories = { quick: { model: 'inherit' }, 'unspecified-high': { disable: true } }
+    session(on, { model: 'claude-sonnet-5-6', settings: { categories, exclude_models: ['haiku', 'sonnet'] } })
     on('agent.offer', () => ({ isOffered: true }))
     const offered = []
-    for (const name of ['quick', 'explore', 'deep', 'dream']) {
+    for (const name of ['quick', 'unspecified-high', 'explore', 'deep', 'dream']) {
       const offer = { agent: `oh-my-claude:${name}`, description: '', source: 'plugin', provider: PROVIDER }
       if ((await $.agent.offer(offer)).isOffered) offered.push(name)
     }
@@ -680,6 +745,36 @@ describe('skills for an agent without the Skill tool', () => {
       await $.agent.spawn(spawn('explore', prompt))
     expect(launched[0]?.prompt).toMatch(/^<skill name="git">\n.*\n<\/skill>\n\n<skill name="browser">\n.*\n<\/skill>\n\nLook\.$/)
     expect(launched[1]?.prompt).toBe('First invoke the Skill tool with care. Look.')
+  })
+
+  test('they may stand on several lines', async ($, on) => {
+    const { launched } = session(on, { skills: ['/skills/git', '/skills/browser'] })
+    for (const more of [',\nthen with `oh-my-claude:browser`.\n', ' and\n  oh-my-claude:browser\n\n', '\nFind `browser`. '])
+      await $.agent.spawn(spawn('explore', `First invoke the Skill tool with \`oh-my-claude:git\`${more}TASK: look.`))
+    const received = launched.map(({ prompt }) => prompt.replaceAll(/<skill name="(\w+)">\n.*\n<\/skill>\n\n/g, '[$1] '))
+    expect(received).toEqual([
+      '[git] [browser] TASK: look.',
+      '[git] [browser] TASK: look.',
+      '[git] Find `browser`. TASK: look.',
+    ])
+  })
+
+  test('what else the sentence says is part of the task and stays', async ($, on) => {
+    const { launched } = session(on, { skills: ['/skills/git'] })
+    const whole = [
+      'First invoke the Skill tool with `oh-my-claude:git` and find the commit that removed `parseDate`. Report its hash.',
+      'First invoke the Skill tool with oh-my-claude:git to find who changed src/a.ts and why. Answer in two lines.',
+      'First invoke the Skill tool with `oh-my-claude:git`, 그리고 커밋을 찾아. 짧게 답해.',
+      'First invoke the Skill tool with `oh-my-claude:git`, then with `gone`. Look.',
+      'First invoke the Skill tool with `oh-my-claude:git` and .github/workflows/ci.yml is the file to read.',
+      'First invoke the Skill tool with `oh-my-claude:git` (../other is the repository).',
+      'Count the files that say "First invoke the Skill tool with `oh-my-claude:git`." and name them.',
+      'Read a.md. First invoke the Skill tool with `oh-my-claude:git`. Then look.',
+    ]
+    for (const prompt of [...whole, 'First invoke the Skill tool with oh-my-claude:git\n\nTASK: look.'])
+      await $.agent.spawn(spawn('explore', prompt))
+    const received = launched.map(({ prompt }) => prompt.replace(/^<skill name="git">\n.*\n<\/skill>\n\n/, '[git] '))
+    expect(received).toEqual([...whole.map((prompt) => `[git] ${prompt}`), '[git] TASK: look.'])
   })
 
   test('a missing or disabled one changes nothing', async ($, on) => {

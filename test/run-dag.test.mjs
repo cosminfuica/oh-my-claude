@@ -53,10 +53,11 @@ test('nodes run on the plugin agent of their category, with their skills and wha
   )
   assert.deepEqual(calls.a.options, { label: 'First', phase: 'Wave 1', agentType: 'oh-my-claude:quick' })
   assert.equal(calls.a.prompt, 'TASK: a. STOP WHEN: done.')
-  // The task stands last, so that nothing a dependency said can follow it.
+  // The skills stand first, where the plugin looks for them, and the task last, so that nothing a dependency said can
+  // follow it.
   assert.match(
     calls.b.prompt,
-    /^<dependency-results>[\s\S]*\[a\] \(first 2000 of 2500 characters\)\nx{2000}\n<\/dependency-results>\n\nFirst invoke the Skill tool with `oh-my-claude:git`, then `mine`\.\n\nTASK: b\. STOP WHEN: done\.$/,
+    /^First invoke the Skill tool with `oh-my-claude:git`, then `mine`\.\n\n<dependency-results>[\s\S]*\[a\] \(first 2000 of 2500 characters\)\nx{2000}\n<\/dependency-results>\n\nTASK: b\. STOP WHEN: done\.$/,
   )
   assert.equal(calls.b.options.isolation, 'worktree')
   assert.deepEqual(

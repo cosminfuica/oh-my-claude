@@ -1,7 +1,7 @@
 import type { EngineInterface, On, ToolCallInput } from 'claude-code'
 import { type Engine, expect, test } from 'claude-code/testing'
 import { nextReport, noteStarted, planReports } from '../hooks/background'
-import { command, world } from './world'
+import { asksModel, command, end, ending, OWN, refusing, request, say, stopper, world, write } from './world'
 
 const MINUTE = 60_000
 const FIRST_REPORT = 10 * MINUTE + 5000
@@ -60,26 +60,40 @@ test('a command that ended is not reported: named no more, or its output is clos
   expect(w.run.at(-1)).toEqual(['tail', '-c', '40', '/out'])
 })
 
-test('after /stop-continuation only the person reads it', async ($, on) => {
+test('after a no and after /stop-continuation it starts no turn, but enters one that runs', { plugins: [stopper] }, async ($, on) => {
   const w = world(on)
+  ending(on)
+  refusing(on)
   shells(on)
-  await command($, 'stop-continuation')
   await start($, 'serve')
+  await request($)
+  await write($, w)
+  await end($, w)
   await w.clock.advance(FIRST_REPORT)
-  expect(w.prompts).toEqual([])
-  expect(w.logs).toEqual([line('serve', 'serve', 10)])
+  await say($, w, 'go on')
+  await command($, 'stop-continuation')
+  await w.clock.advance(30 * MINUTE)
+  expect(w.logs).toEqual([line('serve', 'serve', 10), line('serve', 'serve', 40)])
+  await request($)
+  await w.clock.advance(30 * MINUTE)
+  expect(w.prompts.map(({ text }) => text)).toEqual(['go on', line('serve', 'serve', 70)])
+  expect(await asksModel($, w, OWN, 't', 1)).toBe(true)
+  // Where that turn ends before it asks the model again, the report begins one.
+  expect(await asksModel($, w, OWN, 'late')).toBe(false)
 })
 
+const UNLIMITED = ['claude-desktop', 'claude-desktop-3p', 'claude-vscode', 'local-agent']
 for (const [host, texts] of [
   ['sdk-cli', []],
-  ['sdk-ts', [line('serve', 'serve', 10, 'Claude Code stops it at its time limit')]],
-] as const)
+  ...UNLIMITED.map((host): [string, string[]] => [host, [line('serve', 'serve', 10)]]),
+  ['t3-code', [line('serve', 'serve', 10, 'Claude Code stops it at its time limit')]],
+] as [string, string[]][])
   test(`in a session of ${host}`, async ($, on) => {
     const w = world(on, {}, { CLAUDE_CODE_ENTRYPOINT: host })
     shells(on)
     await start($, 'serve')
     await w.clock.advance(FIRST_REPORT)
-    expect(w.prompts.map(({ text }) => text)).toEqual([...texts])
+    expect(w.prompts.map(({ text }) => text)).toEqual(texts)
   })
 
 test('commands that start together leave one timer, and two reports at once say nothing twice', async () => {

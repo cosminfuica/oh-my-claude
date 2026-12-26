@@ -8,7 +8,15 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const PROPERTIES = ['DecisionYields', 'WaitingTurnYields', 'WaitingTimerTurnYields', 'NoIsHeeded', 'StartingTurnYields']
+const PROPERTIES = [
+  'DecisionYields',
+  'WaitingTurnYields',
+  'WaitingTimerTurnYields',
+  'NoIsHeeded',
+  'StartingTurnYields',
+  'WaitIsKept',
+  'WordsAreAnswered',
+]
 /** What must break in the model, or it has lost the power to find anything: [the checks left out, the property]. */
 const MUST_BREAK = [
   [['the count at the turn end'], 'DecisionYields'],
@@ -17,10 +25,23 @@ const MUST_BREAK = [
   // Either of the two is enough.
   [['the look at what is owed', 'the count at the start'], 'WaitingTurnYields'],
   [['the count at the start'], 'WaitingTimerTurnYields'],
-  [['the count of a No'], 'NoIsHeeded'],
+  // Here too.
+  [['the count of a No', 'the wait at the start'], 'NoIsHeeded'],
   [['the count at the start'], 'StartingTurnYields'],
+  [['the count of an Esc'], 'DecisionYields'],
+  [['the wait at the start'], 'WaitIsKept'],
+  [['the No whose end is not told'], 'WaitIsKept'],
+  [['the No at the turn end'], 'WaitIsKept'],
+  [['the turn of a No'], 'WaitIsKept'],
+  [['the words that were taken back'], 'WaitIsKept'],
+  [['the words before the first request'], 'WaitIsKept'],
+  [['the words that a request took in'], 'WaitIsKept'],
+  [['the Esc as it happens'], 'WaitIsKept'],
+  [['the stop beside what is noted'], 'WaitIsKept'],
+  [['the words that a compaction took in'], 'WordsAreAnswered'],
   [[], 'NeverFromATurnEnd'],
   [[], 'NeverFromATimer'],
+  [[], 'NeverFromALateText'],
 ]
 const TLC = 'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar'
 const TLC_SHA256 = '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88'
@@ -78,7 +99,7 @@ async function runCode(java, jar) {
   return all.holds ? PROPERTIES.map(() => all) : Promise.all(PROPERTIES.map((one) => runModel(java, jar, [], [one])))
 }
 
-/** Runs turns.test.ts alone, on a copy of the plugin. Answers the titles that failed for each property. */
+/** Runs turns.test.ts alone, on a copy of the plugin. Answers the titles that failed for each property, and the others. */
 function runReplays() {
   const copy = join(scratch, 'plugin')
   cpSync(plugin, copy, { recursive: true, filter: (from) => from !== join(plugin, 'tests') })
@@ -86,11 +107,11 @@ function runReplays() {
   for (const name of ['world.ts', 'turns.test.ts']) cpSync(join(plugin, 'tests', name), join(copy, 'tests', name))
   return new Promise((resolve, reject) =>
     execFile('claude', ['plugin', 'test', copy], { maxBuffer: 1 << 26 }, (_error, out, problem) => {
-      const ran = [...out.matchAll(/^\((pass|fail)\) (\w+): (.*) \[/gm)]
-      const failed = Object.fromEntries(PROPERTIES.map((name) => [name, ran.filter(([, how, property]) => how === 'fail' && property === name).map(([, , , title]) => title)]))
+      const ran = [...out.matchAll(/^\((pass|fail)\) (?:(\w+): )?(.*) \[/gm)]
+      const failed = (isIts) => ran.filter(([, how, property]) => how === 'fail' && isIts(property)).map(([, , , title]) => title)
       const missing = PROPERTIES.filter((name) => !ran.some(([, , property]) => property === name))
       if (missing.length > 0) reject(new Error(`no replay ran for ${missing.join(', ')}:\n${out}${problem}`))
-      else resolve(failed)
+      else resolve({ of: (name) => failed((property) => property === name), others: failed((property) => !PROPERTIES.includes(property)) })
     }),
   )
 }
@@ -117,13 +138,14 @@ try {
   const word = (holds) => (holds ? 'holds ' : 'BROKEN')
   console.log('property                 model   real hooks')
   PROPERTIES.forEach((name, i) => {
-    const isKept = replays[name].length === 0
+    const isKept = replays.of(name).length === 0
     console.log(`${name.padEnd(24)} ${word(model[i].holds)}  ${word(isKept)}`)
     if (!model[i].holds) console.log(`  model: ${model[i].steps.join(' > ')}`)
-    for (const title of replays[name]) console.log(`  real hooks: ${title}`)
+    for (const title of replays.of(name)) console.log(`  real hooks: ${title}`)
     if (!isKept) problems.push(`${name} is broken on the real hooks`)
     if (!model[i].holds) problems.push(`${name} is broken in the model`)
   })
+  for (const title of replays.others) problems.push(`this test of turns.test.ts fails: ${title}`)
   MUST_BREAK.forEach(([without, name], i) => {
     const left = without.length === 0 ? '' : ` without ${without.join(' and ')}`
     if (broken[i].holds) problems.push(`the model${left} no longer breaks ${name}, so a pass proves nothing`)
