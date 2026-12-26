@@ -32,6 +32,8 @@ Some parts work only when their tool is there: [ast-grep](https://ast-grep.githu
 | `/hyperplan design a resumable import` | Lets five critics argue before a plan is written. |
 | `/review-work` | Reviews what you just built from several sides and gives one verdict. |
 
+`/ulw-plan`, `/hyperplan` and `/ulw-research` can cost several dollars, or a good part of the usage limit of your subscription, even for a small task.
+
 More skills load by themselves when they fit: `browser`, `debugging`, `frontend`, `programming`, `git`, `github`, `refactor`, `remove-ai-slops`, `visual-qa` and others. `/onboarding` gives a short tour.
 
 These commands help along the way:
@@ -91,7 +93,7 @@ The parts you can switch off are `ultrawork`, `reply-contract`, `todo`, `goal`, 
 
 ## Permissions
 
-omo runs every tool without asking. This plugin leaves that to your permission mode, with three exceptions:
+omo runs every tool without asking, unless you chose a stricter `permissionPreset` or wrote `permission` rules. This plugin leaves that to your permission mode, with three exceptions:
 
 - Its tools for to-dos, goals and open questions, and the one that stops the session, never ask.
 - Its loop program never asks while it works on the loop of the current session. It writes nothing but the loop's own files.
@@ -103,7 +105,7 @@ context7 and grep.app are web services, so Claude Code asks before it sends them
 
 | Path | Content |
 | --- | --- |
-| `.oh-my-claude/` in your project | Plans, drafts, loop state and evidence. Evidence is deleted after 30 days, unless you set `"evidence": { "retention_days": 0 }`. Add the folder to `.gitignore`, or commit only `plans/` and `settings.jsonc`. |
+| `.oh-my-claude/` in your project | Plans, drafts, rules, loop state and evidence. Evidence is deleted after 30 days, unless you set `"evidence": { "retention_days": 0 }`. Add the folder to `.gitignore`, or commit only `plans/`, `rules/` and `settings.jsonc`. |
 | `~/.claude/oh-my-claude/` | Your settings, the history of memory changes, which also holds notes you deleted, and one small file per session with the claims of success in Claude's answers |
 | Claude Code's auto memory folder | Notes, agreements and people. The plugin adds recall, history and a check for secrets. |
 
@@ -112,10 +114,11 @@ context7 and grep.app are web services, so Claude Code asks before it sends them
 - Plan files have the same format. `mkdir -p .oh-my-claude && cp -R .omo/plans .oh-my-claude/` carries yours over.
 - `omo.jsonc` is not read, so copy what you need into the settings file above. Some keys have another name: `reasoning` is `effort`, a list of `models` is one `model`, and `memory.reflection.trigger.step_count` is `memory.reflection.step_count`. A key that the plugin does not know is named when a session starts.
 - Write a model without its provider and level. `anthropic/claude-opus-5-6:high` becomes `"model": "claude-opus-5-6", "effort": "high"`.
-- `~/.omo/agent/settings.json` is not read either. Its `todo.firstTurnPlan` and `todo.turnEndBackstop` are `todo.first_turn_plan` and `todo.turn_end_backstop` here. `disabled_components` switches off the tips and the kill guard.
+- `~/.omo/agent/settings.json` is not read either. Its `todo.firstTurnPlan` and `todo.turnEndBackstop` are `todo.first_turn_plan` and `todo.turn_end_backstop` here. The first takes `true` or `false`, so `"off"` becomes `false`. `disabled_components` switches off the tips and the kill guard.
 - Claude Code reads skills only from `~/.claude/skills` and from `.claude/skills` in a project. Link or move yours there from `~/.agents/skills`, `.agents/skills`, `~/.omo/agent/skills` and `.omo/skills`.
 - Move prompt templates to `~/.claude/commands` or `.claude/commands`. In them write `$ARGUMENTS` for `$@`, `$0` for `$1`, `$1` for `$2` and so on. Defaults such as `${1:-x}` do not exist.
-- Move the text of `~/.omo/agent/AGENTS.md` to `~/.claude/CLAUDE.md`.
+- Move the text of `~/.omo/agent/AGENTS.md` to `~/.claude/CLAUDE.md`, and rule files from `.omo/rules` to `.oh-my-claude/rules` and from `~/.omo/rules` to `~/.claude/oh-my-claude/rules`.
+- Add the servers of your `mcp.json` again with `claude mcp add`, and with `--scope user` those you want in every project. Set your hooks and `permission` rules again in your Claude Code settings.
 - Notes that omo saved stay in `~/.omo/memory`.
 - Scripts that read `PI_SESSION_ID` or `PI_REASONING_LEVEL` find `CLAUDE_CODE_SESSION_ID` and `CLAUDE_EFFORT` in their place.
 
