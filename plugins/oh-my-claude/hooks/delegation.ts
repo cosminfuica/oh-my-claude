@@ -304,25 +304,34 @@ export async function modelFor($: EngineInterface, name: string, config: Config)
   return undefined
 }
 
-const SKILL_REQUEST = /First invoke the Skill tool with ([^.\n]+)\.\s*/
+/** It goes on in the next line only where that names one more skill. */
+const SKILL_REQUEST =
+  /First invoke the Skill tool with ((?:[^.\n]|\n(?=[ \t]*(?:(?:and|then|with) )*(?:`|oh-my-claude:)))+)\.?\s*/
 
 /**
  * Puts the skills that a prompt names in front of it, as omo does. This is for agents without the Skill tool, which
- * would bring the list of all skills into each of them. One that is not found leaves the prompt as it is.
+ * would bring the list of all skills into each of them. The request goes when it opens the prompt and asks for nothing
+ * but skills that were found. Otherwise it stays, because it is part of the task.
  */
 async function pasteSkills($: EngineInterface, prompt: string, config: Config): Promise<string> {
   const [request = '', list = ''] = SKILL_REQUEST.exec(prompt) ?? []
   const blocks: string[] = []
+  let rest = list
   // The plugin's own names also count without backticks.
-  for (const [, prefix, name = ''] of list.matchAll(/(?:`|\b(?=oh-my-claude:))(oh-my-claude:)?([\w:-]+)/g)) {
+  for (const [named, prefix, name = ''] of list.matchAll(/(?:`|\b(?=oh-my-claude:))(oh-my-claude:)?([\w:-]+)/g)) {
     const folders = prefix ? [] : [`${await $.session.root()}/.claude/skills`, `${await claudeFolder($)}/skills`]
     if (!config.disabled_skills.includes(name)) folders.push(`${$.plugin.root}/skills`)
     let text: string | undefined
     for (const folder of folders) text ??= await skillText($, `${folder}/${name}`).catch(() => undefined)
-    if (text === undefined) return prompt
+    if (text === undefined) continue
     blocks.push(`<skill name="${name}">\n${text}\n</skill>\n\n`)
+    rest = rest.replace(named, '')
   }
-  return blocks.length === 0 ? prompt : blocks.join('') + prompt.replace(request, '')
+  const asksMore = /[\p{L}\p{N}]/u.test(rest.replace(/\b(?:and|then|with)\b/g, ''))
+  // A dot with no space behind it begins a path, as in `.github`.
+  const isSentence = prompt.startsWith(request) && /\s$/.test(request)
+  if (blocks.length === 0 || asksMore || !isSentence) return blocks.join('') + prompt
+  return blocks.join('') + prompt.slice(request.length)
 }
 
 export async function delegationSpawn(
