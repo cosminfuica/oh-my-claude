@@ -6,6 +6,7 @@ import type {
   PromptSubmitInput,
   TurnCompleteInput,
 } from 'claude-code'
+import { update } from 'claude-code'
 import type { Config } from './config'
 import {
   evidenceInUse,
@@ -18,7 +19,7 @@ import {
 } from './plans'
 import { setGoal } from './goal'
 import { errorText, isHuman, STATE_DIR } from './shared'
-import { dropTurn, mayContinue, type NextTurn } from './turns'
+import { dropTurn, isOwed, mayContinue, type NextTurn } from './turns'
 
 export const CONTINUATION_COMMANDS: readonly CommandSpec[] = [
   {
@@ -192,7 +193,15 @@ export async function continuationPrompt($: EngineInterface, e: PromptSubmitInpu
   return notes
 }
 
-export async function continuationTurnEnd($: EngineInterface, e: TurnCompleteInput): Promise<NextTurn | undefined> {
+/** The last turn of a plan or loop, and how often the person had interrupted when it was decided. */
+let given: { turn: NextTurn | undefined; at: number } | undefined
+
+/** `now` is how often the person had interrupted as this turn ended. */
+export async function continuationTurnEnd(
+  $: EngineInterface,
+  e: TurnCompleteInput,
+  now: number,
+): Promise<NextTurn | undefined> {
   if (!(await mayContinue($, e, false))) return undefined
   const { count, signature: last } = (await $.state.get(STATE)).value ?? FRESH
   const root = await $.session.root()
@@ -200,11 +209,18 @@ export async function continuationTurnEnd($: EngineInterface, e: TurnCompleteInp
   // A plan that did not move still outranks the loop.
   const plan = await findPlan($, root, session)
   const loop = plan === undefined ? await findLoop($, root, session) : undefined
-  const signature = (plan ?? loop)?.signature ?? null
-  if (count >= LIMIT || signature === last) return undefined
-  const turns = signature === null ? count : count + 1
-  await $.state.set(STATE, { stopped: false, count: turns, signature }, { lasts: 'transcript' })
-  return plan ? planTurn(plan, root, session) : loop && loopTurn(loop, loopCommand($.plugin.root, session))
+  const signature = (plan ?? loop)?.signature
+  if (signature === undefined) return undefined
+  const isWaiting = isOwed(given?.turn)
+  // A turn that moved nothing is the last one, but not when it still waits, the person cut it short or it gave way to them.
+  const isSame = signature === last && given?.at === now
+  if (!isWaiting && (count >= LIMIT || isSame)) return undefined
+  const turns = isWaiting ? count : count + 1
+  // Not over a stop that has come meanwhile.
+  await update($, STATE, (kept = FRESH) => ({ ...kept, count: turns, signature }), { lasts: 'transcript' })
+  const turn = plan ? planTurn(plan, root, session) : loop && loopTurn(loop, loopCommand($.plugin.root, session))
+  given = { turn, at: now }
+  return turn
 }
 
 export async function continuationCompacted($: EngineInterface): Promise<string[]> {

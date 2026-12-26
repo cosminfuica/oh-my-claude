@@ -567,7 +567,7 @@ export const register: Register = (on) => {
     const turn =
       (await part($, loaded, 'loop-guard', async () => loopGuardTurnEnd(ended))) ??
       reminder ??
-      (await part($, loaded, 'continuation', () => continuationTurnEnd($, e))) ??
+      (await part($, loaded, 'continuation', () => continuationTurnEnd($, e, before))) ??
       (await part($, loaded, 'goal', () => goalTurnEnd($, e, wasOver))) ??
       (asked ? undefined : await part($, loaded, 'todo', () => todoTurnEnd($, e, config))) ??
       (await part($, loaded, 'lsp', () => diagnosticsTurnEnd($, e)))
