@@ -11,7 +11,7 @@ import type {
 import { forgetWork, runningWork, unansweredCalls } from './background'
 import { stopContinuation } from './continuation'
 import { errorText } from './shared'
-import { abortTurn, dropTurn, noteBackgroundWork } from './turns'
+import { abortTurn, dropTurn, isBusy, noteBackgroundWork } from './turns'
 
 export const STOP_COMMANDS: readonly CommandSpec[] = [
   {
@@ -44,16 +44,22 @@ function itemText({ kind, label }: Item): string {
   return `${kind} "${line.length > LABEL_MAX ? `${line.slice(0, LABEL_MAX - 3)}...` : line}"`
 }
 
-export function stopReport(owners: readonly Owner[]): string {
+export function stopReport(owners: readonly Owner[], hasTurn = false): string {
   const stopped = owners.filter((owner) => owner.stopped.length > 0)
   const failed = owners.flatMap(({ name, failed }) =>
     failed.map((item) => `- ${name}: ${itemText(item)}: ${item.reason}`),
   )
   const lines =
     stopped.length === 0
-      ? [failed.length === 0 ? 'Stopped: nothing was running.' : 'Stopped nothing.']
+      ? [
+          failed.length > 0
+            ? `Stopped ${hasTurn ? 'the turn and nothing else' : 'nothing'}.`
+            : hasTurn
+              ? 'Stopped the turn. Nothing else was running.'
+              : 'Stopped: nothing was running.',
+        ]
       : [
-          `Stopped ${stopped.reduce((count, owner) => count + owner.stopped.length, 0)} item(s):`,
+          `Stopped ${hasTurn ? 'the turn and ' : ''}${stopped.reduce((count, owner) => count + owner.stopped.length, 0)} item(s):`,
           ...stopped.map(({ name, stopped }) => `- ${name}: ${stopped.map(itemText).join(', ')}`),
         ]
   if (failed.length > 0) lines.push(`Could not stop ${failed.length} item(s):`, ...failed)
@@ -81,7 +87,7 @@ async function stopTask($: EngineInterface, id: string, item: Item, { stopped, f
   }
 }
 
-async function stopEverything($: EngineInterface): Promise<string> {
+async function stopEverything($: EngineInterface, hasTurn = false): Promise<string> {
   const [goals, terminal, agents, schedule] = ['goal', 'terminal', 'agents', 'schedule'].map(
     (name): Owner => ({ name, stopped: [], failed: [] }),
   ) as [Owner, Owner, Owner, Owner]
@@ -120,18 +126,19 @@ async function stopEverything($: EngineInterface): Promise<string> {
     if (answer.deny === undefined) schedule.stopped.push(item)
     else schedule.failed.push({ ...item, reason: answer.deny })
   }
-  return `${stopReport([goals, terminal, agents, schedule])}\n\n${continuation}`
+  return `${stopReport([goals, terminal, agents, schedule], hasTurn)}\n\n${continuation}`
 }
 
 /** The running turn ends first, since it could start something right after the rest was stopped. */
 export async function stopCommand($: EngineInterface, _e: CommandRunInput): Promise<CommandRunResult> {
   dropTurn()
   const calls = unansweredCalls().map(([callId]) => callId)
+  const hasTurn = isBusy()
   await abortTurn($)
   // A turn ends without a command whose shell takes long to start. It starts all the same, and its answer names it.
   const isWaiting = () => unansweredCalls().some(([callId]) => calls.includes(callId))
   for (let tries = 0; isWaiting() && tries < 30; tries++) await $.clock.sleep(500)
-  const text = await stopEverything($)
+  const text = await stopEverything($, hasTurn)
   const note = 'The user stopped everything this session ran with /stop-all. Start none of it again unless they ask.'
   return {
     text,

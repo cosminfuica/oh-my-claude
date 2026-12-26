@@ -36,7 +36,7 @@ These commands help along the way:
 
 | Command | What it does |
 | --- | --- |
-| `/stop-continuation` | Ends the automatic turns for plans, loops, goals and todos in this session. `/ulw-execute`, `/ulw-loop` or `/goal resume` switches them on again. |
+| `/stop-continuation` | Ends the automatic turns for plans, loops, goals and todos in this session. `/ulw-execute`, `/ulw-loop` or `/goal resume` switches them on again. That is saved when the running turn ends. To close Claude Code before that, use `/stop-all`. |
 | `/stop-all` | Does the same, and also ends the agents, workflows, commands and watches that still run. |
 | `/goal pause`, `/goal resume`, `/goal clear` | Act on a goal that Claude set. A goal you set with Claude Code's own `/goal` ends with `/goal clear`. |
 | `/answer` | Answers a question that Claude left open above the prompt box. The number of a choice works too, and so does a reply that you begin to type while you see the question. |
