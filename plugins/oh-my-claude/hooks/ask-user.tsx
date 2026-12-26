@@ -160,9 +160,12 @@ export const isGate = (questions: Questions): boolean =>
 
 const frame = (id: string): string => `[Answer to question ${id}]`
 
-/** Words that still stand in the field are the answer to the question asked now. */
-const given = ({ answers, at, typed }: OpenQuestion): string[][] =>
-  typed.trim() === '' ? answers : answers.with(at, [typed.trim()])
+/** What stands in the field answers the question asked now, beside its ticks where it takes several choices. */
+const given = ({ questions, answers, at, typed }: OpenQuestion): string[][] => {
+  const own = typed.trim()
+  if (own === '') return answers
+  return answers.with(at, [...(questions[at]?.multiSelect ? (answers[at] ?? []) : []), own])
+}
 
 /**
  * What the model reads once a question is over.
@@ -257,15 +260,21 @@ async function change(
 }
 
 /**
- * Leaves question number `at` of a call for the one at `to`, with `answer` or what the person gave it so far. Past the
- * last question, all answers go to the model.
+ * Leaves question number `at` of a call for the one at `to`. `answer` is a list of choices or the person's own words,
+ * else what they gave so far counts. Past the last question, all answers go to the model.
  */
-async function go($: EngineInterface, id: string, at: number, to: number, answer?: string[]): Promise<void> {
+async function go($: EngineInterface, id: string, at: number, to: number, answer?: string[] | string): Promise<void> {
   const step = (one: OpenQuestion) => {
     // A second press of a key must not answer the next question.
     if (one.at !== at) return one
-    const answers = given(one)
-    return { ...one, answers: answer === undefined ? answers : answers.with(at, answer), at: to, typed: '' }
+    // Where one choice counts it takes the place of what stands in the field.
+    const kept = one.questions[at]?.multiSelect ? one.typed : ''
+    const answers = Array.isArray(answer)
+      ? given({ ...one, answers: one.answers.with(at, answer), typed: kept })
+      : given({ ...one, typed: answer ?? one.typed })
+    const isChoice = (text: string) => one.questions[to]?.options.some(({ label }) => label === text)
+    const typed = answers[to]?.find((text) => !isChoice(text)) ?? ''
+    return { ...one, answers: answers.map((texts, i) => (i === to ? texts.filter(isChoice) : texts)), at: to, typed }
   }
   const over = await change($, id, step, (one) => one.at === one.questions.length)
   if (over !== undefined) finish($, answerText(over, 'answered', 0), 'answered')
@@ -479,7 +488,7 @@ export async function answerCommand($: EngineInterface, e: CommandRunInput): Pro
   const numbers = /^\d+(?:[\s,]+\d+)*$/.test(args) ? [...new Set(args.split(/[\s,]+/).map(Number))] : []
   const picks = numbers.flatMap((number) => options[number - 1]?.label ?? [])
   const isPick = picks.length > 0 && picks.length === numbers.length && (multiSelect || picks.length === 1)
-  await go($, one.id, one.at, one.at + 1, isPick ? picks : [args])
+  await go($, one.id, one.at, one.at + 1, isPick ? picks : args)
   return {}
 }
 
@@ -509,10 +518,7 @@ export async function renderQuestion(
   const { header, question, options, multiSelect } = current
   const picked = one.answers[at] ?? []
   const key = `own-${one.id}-${at}`
-  if (field?.key !== key) {
-    const own = given(one)[at]?.find((text) => !options.some(({ label }) => label === text))
-    field = { key, value: own ?? '' }
-  }
+  if (field?.key !== key) field = { key, value: one.typed }
   const isOneOfMany = one.questions.length > 1
   const unanswered = given(one).filter((texts, i) => i === at || texts.length === 0).length
   const left = one.questions.length - at - 1
@@ -520,7 +526,7 @@ export async function renderQuestion(
     if (!multiSelect) return go($, one.id, at, at + 1, [label])
     const toggle = (was: OpenQuestion) => {
       const ticked = options.filter((option) => (option.label === label) !== was.answers[at]?.includes(option.label))
-      return { ...was, answers: was.answers.with(at, ticked.map((option) => option.label)), typed: '' }
+      return { ...was, answers: was.answers.with(at, ticked.map((option) => option.label)) }
     }
     return change($, one.id, toggle, () => false)
   }
@@ -562,11 +568,11 @@ export async function renderQuestion(
         key={key}
         value={field.value}
         label="own answer"
-        placeholder={isTerminal ? 'ctrl+x tab, then type here' : 'type here'}
+        placeholder={isTerminal ? `ctrl+x tab, then ${options.length > 0 ? 'tab to this field' : 'type here'}` : 'type here'}
         submitLabel="answer"
         {...(options.length === 0 ? { autoFocus: true as const } : {})}
         onInput={(typed) => change($, one.id, (was) => (was.at === at ? { ...was, typed } : was), () => false)}
-        onSubmit={(text) => (text.trim() === '' ? undefined : go($, one.id, at, at + 1, [text.trim()]))}
+        onSubmit={(text) => (text.trim() === '' ? undefined : go($, one.id, at, at + 1, text))}
       />
       <Box gap={1} flexWrap="wrap">
         {at > 0 && <Button key="back" label="Back" hotkey="b" dimColor onPress={() => go($, one.id, at, at - 1)} />}
