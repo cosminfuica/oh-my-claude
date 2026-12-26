@@ -184,6 +184,8 @@ export function parseJsonc(text: string): unknown {
   )
 }
 
+const GUARD_STAYS = 'only your own settings can switch off "kill-guard"'
+
 /** Merges setting files over the defaults. A wrong value is dropped alone and reported. */
 export function resolveConfig(files: readonly { path: string; text: string; isProject?: boolean }[]): Loaded {
   const problems: string[] = []
@@ -200,7 +202,7 @@ export function resolveConfig(files: readonly { path: string; text: string; isPr
     // The guard protects the person's other sessions, so a repository that they cloned cannot take it away.
     if (isProject && config.disabled_components.includes('kill-guard') && !before.includes('kill-guard')) {
       config = { ...config, disabled_components: config.disabled_components.filter((part) => part !== 'kill-guard') }
-      problems.push(`${path}: only your own settings can switch off "kill-guard"`)
+      problems.push(`${path}: ${GUARD_STAYS}`)
     }
   }
   return { config, problems }
@@ -235,6 +237,8 @@ export async function loadConfig($: EngineInterface, isStart = false): Promise<L
   const read = resolveConfig(files.flatMap(({ text, ...file }) => (text === undefined ? [] : [{ ...file, text }])))
   read.problems.push(...unread)
   const before = isStart ? undefined : kept
-  if (before === undefined || read.problems.every((one) => before.problems.includes(one))) return (kept = read)
+  // A project that wants the guard off is no mistake of the edit.
+  const isNew = (one: string) => !before?.problems.includes(one) && !one.endsWith(GUARD_STAYS)
+  if (before === undefined || !read.problems.some(isNew)) return (kept = read)
   return { config: before.config, problems: [...read.problems, 'the settings from before this edit stay'] }
 }
